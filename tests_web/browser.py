@@ -660,6 +660,11 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
             system = context.request.get(ingress + "v1/system").json()
             target = f"/property-mail-review/{system['binding']['instance_id']}/mail-a"
             expect(link).to_have_attribute("href", target)
+            footer = page.get_by_role("group", name="Scan documents")
+            bounds = footer.bounding_box()
+            assert (
+                bounds and 0 <= bounds["y"] and bounds["y"] + bounds["height"] <= height
+            )
             if captures:
                 page.screenshot(path=str(captures / f"review-{name}.png"))
             page.route(

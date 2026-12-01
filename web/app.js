@@ -65,6 +65,7 @@ function expiredSession() {
   releaseDocuments();
   if (element("detail").open) element("detail").close();
   element("detail-content").replaceChildren();
+  element("detail-actions").replaceChildren();
   element("items").replaceChildren();
   itemCards.clear();
   element("app").hidden = true; element("app-footer").hidden = true; element("refresh").hidden = true;
@@ -156,23 +157,23 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
   }
   if (item.scan_notice) content.append(text("p", "This scan needs attention. Check its scan notice in Stable.", "scan-notice"));
   if (item.summary) content.append(text("h3", "Summary"), text("p", item.summary, "summary"));
-  const review = item.property_review;
-  if (inHomeAssistant && review && item.has_pdf && item.scan_status === "completed") {
-    const section = text("section", "", "property-review");
-    const link = text("a", "Review in Property");
-    link.href = `/property-mail-review/${encodeURIComponent(instance)}/${encodeURIComponent(id)}`;
-    link.target = "_top";
-    link.referrerPolicy = "no-referrer";
+  const actions = element("detail-actions");
+  actions.replaceChildren();
+  const review = inHomeAssistant && item.has_pdf && item.scan_status === "completed" && item.property_review;
+  let reviewLink = null;
+  if (review) {
+    reviewLink = text("a", "Review in Property", "review-link");
+    reviewLink.href = `/property-mail-review/${encodeURIComponent(instance)}/${encodeURIComponent(id)}`;
+    reviewLink.target = "_top";
+    reviewLink.referrerPolicy = "no-referrer";
     if (review === "suggested") {
-      const hint = text("p", "Possible supplemental tax bill. Compare the scan with the parcel and installments in Property.", "muted");
+      const hint = text("p", "Compare this possible supplemental tax bill with the parcel and installments in Property.", "review-hint");
       hint.id = "property-review-reason";
-      link.setAttribute("aria-describedby", hint.id);
-      section.append(hint);
-    } else {
-      section.classList.add("manual");
+      reviewLink.setAttribute("aria-describedby", hint.id);
+      reviewLink.classList.add("suggested");
+      content.append(hint);
+      actions.append(reviewLink);
     }
-    section.append(link);
-    content.append(section);
   }
   if (item.has_envelope) {
     const image = document.createElement("img"); image.alt = "Envelope scan"; image.className = "envelope"; content.append(image);
@@ -181,10 +182,9 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
       image.src = url;
     }).catch((error) => { if (error.name !== "AbortError" && generation === detailGeneration) image.replaceWith(text("p", "Envelope image is unavailable.", "muted")); });
   }
-  const actions = text("div", "", "document-actions");
   if (item.has_pdf) {
     let scanUrl;
-    const button = text("button", "Download scan PDF"); button.type = "button";
+    const button = text("button", "Download scan PDF", review === "suggested" ? "quiet" : ""); button.type = "button";
     button.addEventListener("click", () => action(async () => {
       button.disabled = true;
       try {
@@ -208,7 +208,7 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
       } finally { button.disabled = false; }
     }, "detail-error")); actions.append(button);
   }
-  if (actions.children.length) content.append(actions);
+  if (reviewLink && review !== "suggested") actions.append(reviewLink);
   if (!element("detail").open) element("detail").showModal();
 }
 function updateItemCard(card, item) {
