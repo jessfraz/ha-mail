@@ -11,6 +11,23 @@ use sqlx::{
 };
 use std::{path::Path, time::Duration};
 
+pub const PENDING_SCAN_BATCH: u8 = 12;
+
+#[derive(sqlx::FromRow)]
+pub struct PendingScan {
+    sort_at: i64,
+    pub id: String,
+}
+
+enum Checkpoint<'a> {
+    Preserve,
+    Page {
+        archived: bool,
+        cursor: Option<&'a str>,
+    },
+    Complete,
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
@@ -167,6 +184,28 @@ impl Store {
             next_page_token: if has_more { last } else { None },
         })
     }
+    pub async fn pending_scans(
+        &self,
+        after: Option<&PendingScan>,
+    ) -> Result<Vec<PendingScan>, Error> {
+        // The existing scan-status index supplies both this order and the seek.
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "SELECT sort_at, id FROM items WHERE scan_status = 'processing' AND archived = 0",
+        );
+        if let Some(after) = after {
+            query
+                .push(" AND (sort_at, id) < (")
+                .push_bind(after.sort_at)
+                .push(", ")
+                .push_bind(&after.id)
+                .push(")");
+        }
+        query
+            .push(" ORDER BY sort_at DESC, id DESC LIMIT ")
+            .push_bind(i64::from(PENDING_SCAN_BATCH));
+        Ok(query.build_query_as().fetch_all(&self.pool).await?)
+    }
+
     pub async fn summary(&self) -> Result<Summary, Error> {
         let row = sqlx::query("SELECT count(*) FILTER (WHERE archived = 0) AS total, coalesce(sum(unread) FILTER (WHERE archived = 0), 0) AS unread, count(*) FILTER (WHERE archived = 0 AND scan_status = 'processing') AS pending, count(*) FILTER (WHERE archived = 0 AND scan_status = 'completed') AS ready, count(*) FILTER (WHERE clear_at <= unixepoch() + 259200) AS due FROM items").fetch_one(&self.pool).await?;
         Ok(Summary {
@@ -199,6 +238,31 @@ impl Store {
         phase: bool,
         cursor: Option<&str>,
         complete: bool,
+    ) -> Result<(), Error> {
+        let checkpoint = if complete {
+            Checkpoint::Complete
+        } else {
+            Checkpoint::Page {
+                archived: phase,
+                cursor,
+            }
+        };
+        self.ingest(location, items, checkpoint).await
+    }
+
+    pub async fn update_pending_items(
+        &self,
+        location: &str,
+        items: &[MailItem],
+    ) -> Result<(), Error> {
+        self.ingest(location, items, Checkpoint::Preserve).await
+    }
+
+    async fn ingest(
+        &self,
+        location: &str,
+        items: &[MailItem],
+        checkpoint: Checkpoint<'_>,
     ) -> Result<(), Error> {
         if items.len() > 500 || items.iter().any(|item| !valid_id(&item.id)) {
             return Err(Error::Invalid("invalid provider page"));
@@ -284,10 +348,14 @@ impl Store {
                 sqlx::query("INSERT INTO events (item_id, kind, revision, notification_key) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING").bind(&item.id).bind(kind).bind(item.revision).bind(notification_key).execute(&mut *transaction).await?;
             }
         }
-        if complete {
-            sqlx::query("UPDATE sync_state SET archived_phase = 0, cursor = NULL, last_success_at = unixepoch(), last_attempt_at = unixepoch(), error_code = NULL, initial_sync_complete = 1 WHERE singleton = 1").execute(&mut *transaction).await?;
-        } else {
-            sqlx::query("UPDATE sync_state SET archived_phase = ?, cursor = ?, last_attempt_at = unixepoch() WHERE singleton = 1").bind(phase).bind(cursor).execute(&mut *transaction).await?;
+        match checkpoint {
+            Checkpoint::Preserve => {}
+            Checkpoint::Complete => {
+                sqlx::query("UPDATE sync_state SET archived_phase = 0, cursor = NULL, last_success_at = unixepoch(), last_attempt_at = unixepoch(), error_code = NULL, initial_sync_complete = 1 WHERE singleton = 1").execute(&mut *transaction).await?;
+            }
+            Checkpoint::Page { archived, cursor } => {
+                sqlx::query("UPDATE sync_state SET archived_phase = ?, cursor = ?, last_attempt_at = unixepoch() WHERE singleton = 1").bind(archived).bind(cursor).execute(&mut *transaction).await?;
+            }
         }
         transaction.commit().await?;
         Ok(())

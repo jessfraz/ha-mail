@@ -175,6 +175,18 @@ async fn private_documents_require_local_identity_and_matching_provider_location
         .unwrap();
     assert_eq!(summary.headers()["cache-control"], "no-store");
     assert_eq!(summary.status(), 200);
+    for suffix in ["", "/pdf", "/ocr", "/envelope"] {
+        let wrong = uuid::Uuid::nil();
+        let response = http
+            .get(format!(
+                "{origin}/v1/instances/{wrong}/items/mail-a{suffix}"
+            ))
+            .bearer_auth("test-owner".repeat(4))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 404);
+    }
     let result = http
         .get(format!("{origin}/v1/items/unknown/pdf"))
         .bearer_auth("test-owner".repeat(4))
@@ -399,6 +411,7 @@ async fn timestamp_presence_reports_keep_backup_validation_and_http_errors() {
                     ..Default::default()
                 },
                 owner_id: Some("example-owner".into()),
+                property_review: false,
             })
             .send()
             .await

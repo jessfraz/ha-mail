@@ -1,4 +1,7 @@
-use crate::{stable::Stable, store::Store};
+use crate::{
+    stable::Stable,
+    store::{PENDING_SCAN_BATCH, PendingScan, Store},
+};
 use std::collections::HashSet;
 
 #[derive(Debug)]
@@ -82,6 +85,40 @@ pub async fn sweep(store: &Store, stable: &Stable) -> Result<(), SyncFailure> {
     }
 }
 
+/// A targeted read has no authority over the full sweep's checkpoint or
+/// success time. Rotate through active pending items without fetching assets.
+async fn refresh_pending(
+    store: &Store,
+    stable: &Stable,
+    location: &str,
+    cursor: Option<&PendingScan>,
+) -> Result<Option<PendingScan>, SyncFailure> {
+    let mut pending = store
+        .pending_scans(cursor)
+        .await
+        .map_err(|_| "storage_unavailable")?;
+    if pending.is_empty() {
+        return Ok(None);
+    }
+    let ids: Vec<_> = pending.iter().map(|item| item.id.as_str()).collect();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let updates = stable
+        .pending_items(location, &ids)
+        .await?
+        .into_iter()
+        .map(|item| item.snapshot(now))
+        .collect::<Result<Vec<_>, _>>()?;
+    store
+        .update_pending_items(location, &updates)
+        .await
+        .map_err(|_| "storage_unavailable")?;
+    Ok(if pending.len() == usize::from(PENDING_SCAN_BATCH) {
+        pending.pop()
+    } else {
+        None
+    })
+}
+
 pub async fn worker(
     store: Store,
     stable: Stable,
@@ -92,14 +129,16 @@ pub async fn worker(
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut next_poll = tokio::time::Instant::now();
     let mut provider_not_before = next_poll;
+    let mut next_scan_check = next_poll;
+    let mut pending_cursor = None;
     loop {
         tokio::select! { _ = stopped.changed() => break, _ = ticker.tick() => {} }
         if *stopped.borrow() {
             break;
         }
-        if store.binding().await?.is_none() {
+        let Some(binding) = store.binding().await? else {
             continue;
-        }
+        };
         // Manual requests bypass the normal poll interval, never provider backoff.
         // Leave them queued until a request can actually start.
         if tokio::time::Instant::now() < provider_not_before {
@@ -107,6 +146,25 @@ pub async fn worker(
         }
         let operation = store.claim().await?;
         if operation.is_none() && tokio::time::Instant::now() < next_poll {
+            if tokio::time::Instant::now() >= next_scan_check {
+                let refreshed = tokio::select! {
+                    _ = stopped.changed() => break,
+                    result = refresh_pending(&store, &stable, &binding.location_id, pending_cursor.as_ref()) => result,
+                };
+                let now = tokio::time::Instant::now();
+                let delay = match refreshed {
+                    Ok(cursor) => {
+                        pending_cursor = cursor;
+                        15
+                    }
+                    Err(error) => {
+                        provider_not_before =
+                            now + std::time::Duration::from_secs(error.retry_after.unwrap_or(0));
+                        interval.max(60)
+                    }
+                };
+                next_scan_check = now + std::time::Duration::from_secs(delay);
+            }
             continue;
         }
         let result = tokio::select! { _ = stopped.changed() => break, result = sweep(&store, &stable) => result };
@@ -120,6 +178,12 @@ pub async fn worker(
         }
         let now = tokio::time::Instant::now();
         next_poll = now + std::time::Duration::from_secs(interval.max(60));
+        next_scan_check = if result.is_ok() {
+            now + std::time::Duration::from_secs(15)
+        } else {
+            next_poll
+        };
+        pending_cursor = None;
         provider_not_before = now
             + std::time::Duration::from_secs(
                 result

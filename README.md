@@ -15,7 +15,9 @@ bound to one location and environment.
 
 Sync starts automatically once the key and location are ready, then repeats
 every five minutes. Change `poll_seconds` in the app options to use another
-interval. Sync continues when the dashboard is closed.
+interval. While an active scan is processing, Mail also checks up to 12 pending
+items every 15 seconds. Both paths honor provider rate limits and continue
+when the dashboard is closed.
 
 Install the companion integration from this repository through Marketplace or
 HACS, then add **Mail** in Devices & services. Supervisor discovery pairs it
@@ -24,6 +26,14 @@ mail contents. Choose which count entities to expose to Assist.
 
 Location selection is permanent for a database. To move to another mailbox,
 create a fresh deployment. Do not reuse another location's database.
+
+## Review a scan in Property
+
+With both companions installed, open a completed scan in the Home Assistant
+Mail dashboard and select **Review in Property**. Mail suggests review when a
+Los Angeles County tax collector sends a scan summarized as a supplemental tax bill.
+Property checks the source against the bound parcel and previews any change.
+The link identifies one item in one mailbox and requires administrator access.
 
 ## CLI
 

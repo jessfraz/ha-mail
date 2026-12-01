@@ -178,6 +178,12 @@ impl ProviderItem {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum DocumentKind {
+    Pdf,
+    Envelope,
+}
+
 pub struct Document {
     pub bytes: Vec<u8>,
     pub content_type: &'static str,
@@ -274,6 +280,28 @@ impl Stable {
         }
         self.get("/v1/mail-items", &query).await
     }
+    /// Stable accepts repeated id filters. Always validate the returned batch
+    /// against both the requested items and the mailbox before ingestion.
+    pub async fn pending_items(
+        &self,
+        location: &str,
+        ids: &[&str],
+    ) -> Result<Vec<ProviderItem>, ProviderError> {
+        let mut query = vec![
+            ("locationId", location.to_owned()),
+            ("first", ids.len().to_string()),
+        ];
+        query.extend(ids.iter().map(|id| ("id", (*id).to_owned())));
+        let result: Connection<ProviderItem> = self.get("/v1/mail-items", &query).await?;
+        if result.page_info.has_next_page
+            || result.edges.iter().any(|edge| {
+                edge.node.location.id != location || !ids.contains(&edge.node.id.as_str())
+            })
+        {
+            return Err(ProviderError::new("invalid_provider_response"));
+        }
+        Ok(result.edges.into_iter().map(|edge| edge.node).collect())
+    }
     pub async fn item(&self, id: &str, location: &str) -> Result<ProviderItem, ProviderError> {
         if !valid_id(id) {
             return Err(ProviderError::new("invalid_item_id"));
@@ -332,26 +360,23 @@ impl Stable {
     pub async fn document(
         &self,
         item: &ProviderItem,
-        pdf: bool,
+        kind: DocumentKind,
     ) -> Result<Document, ProviderError> {
-        let url = if pdf {
-            item.scan_details
+        let url = match kind {
+            DocumentKind::Pdf => item
+                .scan_details
                 .as_ref()
-                .and_then(|s| s.image_url.as_deref())
-        } else {
-            item.image_url.as_deref()
+                .and_then(|s| s.image_url.as_deref()),
+            DocumentKind::Envelope => item.image_url.as_deref(),
         }
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ProviderError::new("document_not_ready"))?;
         let bytes = self.asset(url, MAX_DOCUMENT).await?;
-        let content_type = if pdf && bytes.starts_with(b"%PDF-") {
-            "application/pdf"
-        } else if !pdf && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            "image/png"
-        } else if !pdf && bytes.starts_with(b"\xff\xd8\xff") {
-            "image/jpeg"
-        } else {
-            return Err(ProviderError::new("invalid_document_type"));
+        let content_type = match kind {
+            DocumentKind::Pdf if bytes.starts_with(b"%PDF-") => "application/pdf",
+            DocumentKind::Envelope if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
+            DocumentKind::Envelope if bytes.starts_with(b"\xff\xd8\xff") => "image/jpeg",
+            _ => return Err(ProviderError::new("invalid_document_type")),
         };
         Ok(Document {
             bytes,
@@ -359,48 +384,59 @@ impl Stable {
         })
     }
     pub async fn ocr(&self, item: &ProviderItem) -> Result<Ocr, ProviderError> {
-        #[derive(Deserialize)]
-        struct Textract {
-            #[serde(rename = "Blocks")]
-            blocks: Vec<Block>,
-        }
-        #[derive(Deserialize)]
-        struct Block {
-            #[serde(rename = "BlockType")]
-            kind: String,
-            #[serde(rename = "Text")]
-            text: Option<String>,
-        }
-        let mut pages = Vec::new();
         let urls = item
             .scan_details
             .as_ref()
-            .and_then(|s| s.ocr_result_urls.as_ref())
+            .and_then(|scan| scan.ocr_result_urls.as_ref())
             .ok_or_else(|| ProviderError::new("ocr_not_ready"))?;
         if urls.len() > 100 {
             return Err(ProviderError::new("ocr_too_large"));
         }
-        let mut total = 0;
-        for url in urls {
-            let bytes = self.asset(url, 1024 * 1024).await?;
-            total += bytes.len();
-            if total > MAX_JSON {
-                return Err(ProviderError::new("ocr_too_large"));
+        // Two pages at a time overlap independent HTTPS reads. Bound memory,
+        // preserve document order, and cancel sibling reads if a page fails.
+        let mut pages = Vec::with_capacity(urls.len());
+        let mut total_bytes = 0usize;
+        for pair in urls.chunks(2) {
+            let first = self.asset(&pair[0], 1024 * 1024);
+            if let Some(second_url) = pair.get(1) {
+                let (first, second) = tokio::try_join!(first, self.asset(second_url, 1024 * 1024))?;
+                pages.push(ocr_page(&first, &mut total_bytes)?);
+                pages.push(ocr_page(&second, &mut total_bytes)?);
+            } else {
+                pages.push(ocr_page(&first.await?, &mut total_bytes)?);
             }
-            let result: Textract = serde_json::from_slice(&bytes)
-                .map_err(|_| ProviderError::new("invalid_ocr_response"))?;
-            pages.push(
-                result
-                    .blocks
-                    .into_iter()
-                    .filter(|b| b.kind == "LINE")
-                    .filter_map(|b| b.text)
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
         }
         Ok(Ocr { pages })
     }
+}
+
+fn ocr_page(bytes: &[u8], total_bytes: &mut usize) -> Result<String, ProviderError> {
+    #[derive(Deserialize)]
+    struct Textract {
+        #[serde(rename = "Blocks")]
+        blocks: Vec<Block>,
+    }
+    #[derive(Deserialize)]
+    struct Block {
+        #[serde(rename = "BlockType")]
+        kind: String,
+        #[serde(rename = "Text")]
+        text: Option<String>,
+    }
+
+    *total_bytes += bytes.len();
+    if *total_bytes > MAX_JSON {
+        return Err(ProviderError::new("ocr_too_large"));
+    }
+    let result: Textract =
+        serde_json::from_slice(bytes).map_err(|_| ProviderError::new("invalid_ocr_response"))?;
+    Ok(result
+        .blocks
+        .into_iter()
+        .filter(|block| block.kind == "LINE")
+        .filter_map(|block| block.text)
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 async fn bounded(

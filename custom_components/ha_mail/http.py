@@ -13,7 +13,12 @@ from .const import DOMAIN
 from .coordinator import MailCoordinator
 
 _ID = r"[a-zA-Z0-9_-]{1,200}"
+_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 _ROUTES = (
+    (
+        re.compile(rf"instances/{_UUID}/items/{_ID}(?:/(?:pdf|envelope|ocr))?"),
+        frozenset({"GET"}),
+    ),
     (re.compile(r"health|summary|system|sync"), frozenset({"GET"})),
     (re.compile(r"sync"), frozenset({"POST"})),
     (re.compile(r"items"), frozenset({"GET"})),
@@ -21,6 +26,13 @@ _ROUTES = (
     (re.compile(rf"operations/{_ID}"), frozenset({"GET"})),
     (re.compile(r"events"), frozenset({"GET"})),
 )
+
+
+def loaded_coordinator(hass: HomeAssistant) -> MailCoordinator | None:
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED:
+            return entry.runtime_data
+    return None
 
 
 class MailView(HomeAssistantView):
@@ -45,10 +57,17 @@ class MailView(HomeAssistantView):
         if route is None:
             raise web.HTTPNotFound
         user = request["hass_user"]
-        if not user.is_admin and path not in {"health", "summary", "sync"}:
-            raise web.HTTPForbidden
-        if request.method != "GET" and not user.is_admin:
-            raise web.HTTPForbidden
+        needs_admin = request.method != "GET" or path not in {
+            "health",
+            "summary",
+            "sync",
+        }
+
+        def check_user() -> None:
+            if not user.is_active or (needs_admin and not user.is_admin):
+                raise web.HTTPForbidden
+
+        check_user()
         allowed = (
             {"query", "status", "archived", "unread", "limit", "page_token"}
             if path == "items"
@@ -58,11 +77,7 @@ class MailView(HomeAssistantView):
         )
         if len(request.query_string) > 4096 or request.query.keys() - allowed:
             raise web.HTTPBadRequest
-        coordinator: MailCoordinator | None = None
-        for entry in self._hass.config_entries.async_entries(DOMAIN):
-            if entry.state is ConfigEntryState.LOADED:
-                coordinator = entry.runtime_data
-                break
+        coordinator = loaded_coordinator(self._hass)
         if coordinator is None:
             raise web.HTTPServiceUnavailable
         payload = bytearray()
@@ -75,6 +90,13 @@ class MailView(HomeAssistantView):
         backend_path = "/health" if path == "health" else f"/v1/{path}"
         if request.query:
             backend_path += "?" + urlencode(list(request.query.items()))
+
+        def check_access() -> None:
+            check_user()
+            if loaded_coordinator(self._hass) is not coordinator:
+                raise web.HTTPServiceUnavailable
+
+        check_access()
         try:
             response = await coordinator.client.request(
                 request.method,
@@ -84,6 +106,7 @@ class MailView(HomeAssistantView):
             )
         except (ClientError, TimeoutError, ResponseTooLarge) as err:
             raise web.HTTPBadGateway from err
+        check_access()
         return web.Response(
             body=response.body,
             status=response.status,

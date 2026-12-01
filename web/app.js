@@ -11,6 +11,8 @@ let nextPage = null;
 let nextLocationPage = null;
 let loading = false;
 let syncState = null;
+let scansPending = false;
+let openScan = null;
 let systemState = null;
 let pendingOperation = null;
 let manualFailure = null;
@@ -33,6 +35,7 @@ let appliedFilters = null;
 const itemCards = new Map();
 const objectUrls = new Set();
 const base = new URL(document.baseURI);
+const inHomeAssistant = base.pathname.startsWith("/api/hassio_ingress/");
 const formatDate = (value) => value ? new Date(value).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "Not available";
 const scanLabel = (status) => ({ none: "Not requested", processing: "Scanning", completed: "Scan ready" })[status] || "Status unavailable";
 const plural = (count, singular, multiple = `${singular}s`) => `${count} ${count === 1 ? singular : multiple}`;
@@ -118,15 +121,21 @@ async function documentBlob(path, signal) {
   if (signal.aborted) throw new DOMException("Details closed", "AbortError");
   const url = URL.createObjectURL(blob); objectUrls.add(url); return url;
 }
-async function showDetail(id) {
+async function showDetail(id, instance = itemCards.get(id)?.instance) {
+  if (!instance) throw new Error("This mailbox is unavailable.");
+  const itemPath = `v1/instances/${encodeURIComponent(instance)}/items/${encodeURIComponent(id)}`;
   const generation = ++detailGeneration;
   detailController?.abort();
   const controller = new AbortController();
   detailController = controller;
   releaseDocuments();
   showError("", "detail-error");
-  const item = await json(`v1/items/${encodeURIComponent(id)}`, { signal: controller.signal });
+  // The inbox already carries the authorized item snapshot and its mailbox.
+  // Only deep links outside those results need a separate metadata round trip.
+  const entry = itemCards.get(id);
+  const item = entry?.instance === instance ? entry.item : await json(itemPath, { signal: controller.signal });
   if (generation !== detailGeneration) return;
+  openScan = { item, instance };
   element("detail-title").textContent = item.sender || "Mail item";
   const content = element("detail-content"); content.replaceChildren();
   const badges = text("div", "", "item-badges");
@@ -146,20 +155,39 @@ async function showDetail(id) {
   }
   if (item.scan_notice) content.append(text("p", "This scan needs attention. Check its scan notice in Stable.", "scan-notice"));
   if (item.summary) content.append(text("h3", "Summary"), text("p", item.summary, "summary"));
+  const review = item.property_review;
+  if (inHomeAssistant && review && item.has_pdf && item.scan_status === "completed") {
+    const section = text("section", "", "property-review");
+    const link = text("a", "Review in Property");
+    link.href = `/property-mail-review/${encodeURIComponent(instance)}/${encodeURIComponent(id)}`;
+    link.target = "_top";
+    link.referrerPolicy = "no-referrer";
+    if (review === "suggested") {
+      const hint = text("p", "Possible supplemental tax bill. Compare the scan with the parcel and installments in Property.", "muted");
+      hint.id = "property-review-reason";
+      link.setAttribute("aria-describedby", hint.id);
+      section.append(hint);
+    } else {
+      section.classList.add("manual");
+    }
+    section.append(link);
+    content.append(section);
+  }
   if (item.has_envelope) {
     const image = document.createElement("img"); image.alt = "Envelope scan"; image.className = "envelope"; content.append(image);
-    documentBlob(`v1/items/${encodeURIComponent(id)}/envelope`, controller.signal).then((url) => {
+    documentBlob(`${itemPath}/envelope`, controller.signal).then((url) => {
       if (generation !== detailGeneration) { URL.revokeObjectURL(url); objectUrls.delete(url); return; }
       image.src = url;
     }).catch((error) => { if (error.name !== "AbortError" && generation === detailGeneration) image.replaceWith(text("p", "Envelope image is unavailable.", "muted")); });
   }
   const actions = text("div", "", "document-actions");
   if (item.has_pdf) {
+    let scanUrl;
     const button = text("button", "Download scan PDF"); button.type = "button";
     button.addEventListener("click", () => action(async () => {
       button.disabled = true;
       try {
-        const url = await documentBlob(`v1/items/${encodeURIComponent(id)}/pdf`, controller.signal);
+        const url = scanUrl ??= await documentBlob(`${itemPath}/pdf`, controller.signal);
         if (generation !== detailGeneration) return;
         const link = document.createElement("a"); link.href = url; link.download = "mail-scan.pdf"; link.click();
       } finally { button.disabled = false; }
@@ -170,7 +198,7 @@ async function showDetail(id) {
     button.addEventListener("click", () => action(async () => {
       button.disabled = true;
       try {
-        const result = await json(`v1/items/${encodeURIComponent(id)}/ocr`, { signal: controller.signal });
+        const result = await json(`${itemPath}/ocr`, { signal: controller.signal });
         if (generation === detailGeneration) {
           const heading = text("h3", "OCR text"); heading.tabIndex = -1;
           content.append(heading, text("pre", result.pages.join("\n\n"), "ocr"));
@@ -190,6 +218,7 @@ function updateItemCard(card, item) {
   const badges = text("div", "", "item-badges");
   if (!item.read_at) badges.append(text("span", "Unread", "unread-label"));
   if (item.scan_status !== "none") badges.append(text("span", scanLabel(item.scan_status), "badge"));
+  if (inHomeAssistant && item.property_review === "suggested") badges.append(text("span", "Property review suggested", "badge"));
   if (item.scan_notice) badges.append(text("span", "Scan needs attention", "badge attention"));
   if (item.shred_status === "completed") badges.append(text("span", "Shredded", "badge"));
   const body = card.querySelector(".item-content");
@@ -246,23 +275,29 @@ async function loadMail(append = false, background = false) {
     for (let page = 0; page < pages; page += 1) {
       const query = new URLSearchParams(filters); query.set("limit", "50");
       if (cursor) query.set("page_token", cursor);
-      const result = await json(`v1/items?${query}`, { signal: controller.signal });
-      incoming.push(...result.items); cursor = result.next_page_token;
+      const result = await json(`v1/inbox?${query}`, { signal: controller.signal });
+      incoming.push(...result.items.map((item) => ({ item, instance: result.instance_id }))); cursor = result.next_page_token;
       if (!cursor) break;
     }
     if (listController !== controller || controller.signal.aborted || !active) return;
     let removedFocus = false;
     if (!append) {
-      const keep = new Set(incoming.map((item) => item.id));
+      const keep = new Set(incoming.map(({ item }) => item.id));
       for (const [id, { card }] of itemCards) if (!keep.has(id)) {
         removedFocus ||= card.contains(document.activeElement);
         card.remove(); itemCards.delete(id);
       }
     }
-    for (const [index, item] of incoming.entries()) {
+    for (const [index, { item, instance }] of incoming.entries()) {
       let entry = itemCards.get(item.id);
       if (!entry) { entry = { card: renderItem(item) }; itemCards.set(item.id, entry); }
       else updateItemCard(entry.card, item);
+      entry.item = item;
+      entry.instance = instance;
+      if (element("detail").open && openScan?.item.id === item.id && openScan.instance === instance &&
+          (openScan.item.scan_status !== item.scan_status || openScan.item.has_pdf !== item.has_pdf || openScan.item.has_ocr !== item.has_ocr)) {
+        await showDetail(item.id, instance);
+      }
       // Existing card buttons retain focus and dialog return targets across reads.
       const container = element("items");
       if (append) container.append(entry.card);
@@ -340,7 +375,7 @@ function scheduleRefresh() {
   clearTimeout(refreshTimer);
   if (!active || closed || document.hidden) return;
   const firstSync = systemState?.binding && !syncState?.initial_sync_complete && !syncState?.error_code;
-  const delay = pendingOperation || firstSync ? 2000 : 30000;
+  const delay = pendingOperation || firstSync ? 2000 : scansPending ? 5000 : 30000;
   refreshTimer = setTimeout(() => refresh(true).catch(() => {}), delay);
 }
 function refresh(background = false, retryLocations = false) {
@@ -358,7 +393,7 @@ function refresh(background = false, retryLocations = false) {
         pendingOperation ? json(`v1/operations/${pendingOperation.id}`, options) : null,
       ]);
       if (controller.signal.aborted || closed) return;
-      active = true; systemState = system; syncState = status;
+      active = true; systemState = system; syncState = status; scansPending = summary.pending_scans > 0;
       if (operation) {
         if (operation.state === "failed") manualFailure = { code: operation.error_code || "sync_failed", lastSuccess: status.last_success_at };
         pendingOperation = ["queued", "running"].includes(operation.state) ? { ...pendingOperation, ...operation } : null;
@@ -421,6 +456,7 @@ element("sync").addEventListener("click", () => action(async () => {
 }));
 element("close-detail").addEventListener("click", () => element("detail").close());
 element("detail").addEventListener("close", () => {
+  openScan = null;
   detailGeneration += 1; detailController?.abort(); releaseDocuments();
   if (active && detailOpener && !detailOpener.isConnected) element("mail-heading").focus();
 });
@@ -435,6 +471,29 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", () => { closed = true; active = false; stopRefresh(); operationController?.abort(); detailGeneration += 1; detailController?.abort(); releaseDocuments(); });
 window.addEventListener("pageshow", (event) => { if (event.persisted) { closed = false; refresh().catch(() => {}); } });
+// The HA app panel delivers the route tail via its ingress messaging API.
+if (inHomeAssistant && window.parent !== window) {
+  let lastRoute;
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent || event.origin !== location.origin || event.data?.type !== "home-assistant/properties") return;
+    const route = event.data.route?.path;
+    if (typeof route !== "string" || route === lastRoute) return;
+    lastRoute = route;
+    const match = /^\/item\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/([A-Za-z0-9_-]{1,200})$/.exec(route);
+    if (match) action(async () => {
+      if (element("detail").open) {
+        const dismissed = new Promise((resolve) => element("detail").addEventListener("close", resolve, { once: true }));
+        element("detail").close();
+        await dismissed;
+      }
+      await refresh();
+      if (lastRoute !== route || !active) return;
+      if (systemState.binding?.instance_id !== match[1]) throw new Error("This scan belongs to a different mailbox.");
+      await showDetail(match[2], match[1]);
+    });
+  });
+  window.parent.postMessage({ type: "home-assistant/subscribe-properties" }, location.origin);
+}
 refresh().catch((error) => {
   if (error.status !== 401) showError(error.message || "Mail is unavailable.");
 });

@@ -1,3 +1,9 @@
+# 0.1.10
+
+Open ready scans in Property for review. Mail suggests supplemental tax bills
+when their sender and summary match. Known pending scans update every 15 seconds.
+Open their saved details immediately and read multi-page OCR two pages at a time.
+
 # 0.1.6
 
 Follow background mailbox sync without extra provider requests. Keep first-sync

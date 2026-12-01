@@ -164,12 +164,121 @@
         ],
         "type": "string"
       },
+      "InboxItem": {
+        "description": "Dashboard projection. The stored item and the public CLI contract do not depend on which optional Home Assistant companions happen to be installed.",
+        "properties": {
+          "archived_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "clear_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "first_seen_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "has_envelope": {
+            "type": "boolean"
+          },
+          "has_ocr": {
+            "type": "boolean"
+          },
+          "has_pdf": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "property_review": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PropertyReview"
+              }
+            ],
+            "nullable": true
+          },
+          "read_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "received_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "scan_notice": {
+            "nullable": true,
+            "type": "string"
+          },
+          "scan_status": {
+            "type": "string"
+          },
+          "sender": {
+            "type": "string"
+          },
+          "shred_status": {
+            "nullable": true,
+            "type": "string"
+          },
+          "summary": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_seen_at",
+          "has_envelope",
+          "has_ocr",
+          "has_pdf",
+          "id",
+          "observed_at",
+          "revision",
+          "scan_status",
+          "sender"
+        ],
+        "type": "object"
+      },
+      "InboxPage": {
+        "properties": {
+          "instance_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InboxItem"
+            },
+            "type": "array"
+          },
+          "next_page_token": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "InstallationReport": {
         "properties": {
           "backup": {
             "$ref": "#/components/schemas/BackupReport"
           },
           "integration_connected": {
+            "type": "boolean"
+          },
+          "property_review": {
             "type": "boolean"
           },
           "version": {
@@ -179,6 +288,7 @@
         "required": [
           "backup",
           "integration_connected",
+          "property_review",
           "version"
         ],
         "type": "object"
@@ -390,6 +500,10 @@
             "nullable": true,
             "type": "string"
           },
+          "property_review": {
+            "default": false,
+            "type": "boolean"
+          },
           "version": {
             "type": "string"
           }
@@ -399,6 +513,13 @@
           "version"
         ],
         "type": "object"
+      },
+      "PropertyReview": {
+        "enum": [
+          "available",
+          "suggested"
+        ],
+        "type": "string"
       },
       "Role": {
         "enum": [
@@ -554,7 +675,7 @@
   "info": {
     "description": "Location-bound physical mail snapshots, documents, and GET-only synchronization. Stable credentials remain server-side. Physical mail actions are not implemented.",
     "title": "Mail API",
-    "version": "0.1.9"
+    "version": "0.1.10"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -810,6 +931,93 @@
         ]
       }
     },
+    "/v1/inbox": {
+      "get": {
+        "operationId": "inbox",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "archived",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "uint32",
+              "minimum": 0,
+              "nullable": true,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_token",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "query",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unread",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxPage"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "mail"
+        ]
+      }
+    },
     "/v1/installation": {
       "get": {
         "operationId": "installation",
@@ -955,6 +1163,188 @@
         },
         "tags": [
           "installation"
+        ]
+      }
+    },
+    "/v1/instances/{instance}/items/{id}": {
+      "get": {
+        "operationId": "scoped_item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailItem"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "mail"
+        ]
+      }
+    },
+    "/v1/instances/{instance}/items/{id}/envelope": {
+      "get": {
+        "operationId": "scoped_envelope",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "*/*": {
+                "schema": {}
+              }
+            },
+            "description": ""
+          }
+        },
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/v1/instances/{instance}/items/{id}/ocr": {
+      "get": {
+        "operationId": "scoped_ocr",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ocr"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/v1/instances/{instance}/items/{id}/pdf": {
+      "get": {
+        "operationId": "scoped_pdf",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "*/*": {
+                "schema": {}
+              }
+            },
+            "description": ""
+          }
+        },
+        "tags": [
+          "documents"
         ]
       }
     },

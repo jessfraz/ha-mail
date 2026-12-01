@@ -27,18 +27,31 @@ pub struct PresenceReport {
     pub backup: BackupReport,
     #[serde(default)]
     pub owner_id: Option<String>,
+    #[serde(default)]
+    pub property_review: bool,
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct InstallationReport {
     pub version: String,
     pub integration_connected: bool,
+    pub property_review: bool,
     pub backup: BackupReport,
 }
 struct Presence {
     at: i64,
     backup: BackupReport,
     owner_id: Option<String>,
+    property_review: bool,
 }
+impl Presence {
+    fn is_current(&self) -> bool {
+        OffsetDateTime::now_utc()
+            .unix_timestamp()
+            .saturating_sub(self.at)
+            < 180
+    }
+}
+
 #[derive(Default)]
 pub struct Installation {
     presence: RwLock<Option<Presence>>,
@@ -46,32 +59,19 @@ pub struct Installation {
 impl Installation {
     pub async fn report(&self) -> InstallationReport {
         let presence = self.presence.read().await;
-        let connected = presence.as_ref().is_some_and(|presence| {
-            OffsetDateTime::now_utc()
-                .unix_timestamp()
-                .saturating_sub(presence.at)
-                < 180
-        });
+        let current = presence.as_ref().filter(|presence| presence.is_current());
         InstallationReport {
             version: env!("CARGO_PKG_VERSION").into(),
-            integration_connected: connected,
-            backup: if connected {
-                presence
-                    .as_ref()
-                    .map(|presence| presence.backup.clone())
-                    .unwrap_or_default()
-            } else {
-                BackupReport::default()
-            },
+            integration_connected: current.is_some(),
+            property_review: current.is_some_and(|presence| presence.property_review),
+            backup: current
+                .map(|presence| presence.backup.clone())
+                .unwrap_or_default(),
         }
     }
     pub async fn is_owner(&self, id: &str) -> bool {
         self.presence.read().await.as_ref().is_some_and(|presence| {
-            OffsetDateTime::now_utc()
-                .unix_timestamp()
-                .saturating_sub(presence.at)
-                < 180
-                && presence.owner_id.as_deref() == Some(id)
+            presence.is_current() && presence.owner_id.as_deref() == Some(id)
         })
     }
     pub async fn record(&self, report: PresenceReport) -> Result<(), crate::error::Error> {
@@ -92,6 +92,7 @@ impl Installation {
             at: OffsetDateTime::now_utc().unix_timestamp(),
             backup: report.backup,
             owner_id: report.owner_id,
+            property_review: report.property_review,
         });
         Ok(())
     }
@@ -111,18 +112,22 @@ mod tests {
                 version: env!("CARGO_PKG_VERSION").into(),
                 backup: BackupReport::default(),
                 owner_id: Some("example-owner".into()),
+                property_review: true,
             })
             .await
             .unwrap();
         assert!(installation.is_owner("example-owner").await);
+        assert!(installation.report().await.property_review);
         assert!(!installation.is_owner("example-admin").await);
         *installation.presence.write().await = Some(Presence {
             at: OffsetDateTime::now_utc().unix_timestamp() - 180,
             backup: BackupReport::default(),
             owner_id: Some("example-owner".into()),
+            property_review: true,
         });
         assert!(!installation.is_owner("example-owner").await);
         assert!(!installation.report().await.integration_connected);
+        assert!(!installation.report().await.property_review);
         let legacy: PresenceReport = serde_json::from_str(
             r#"{"version":"0.3.0","backup":{"status":"unavailable","last_backup":null}}"#,
         )
@@ -148,6 +153,7 @@ mod tests {
                             ..Default::default()
                         },
                         owner_id: None,
+                        property_review: false,
                     })
                     .await;
                 if OffsetDateTime::now_utc().unix_timestamp() != now {
@@ -180,6 +186,7 @@ mod tests {
                             ..Default::default()
                         },
                         owner_id: None,
+                        property_review: false,
                     })
                     .await
                     .is_err()

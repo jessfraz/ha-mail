@@ -50,22 +50,37 @@ async fn automatic_sync_waits_for_a_location_then_repeats_without_a_manual_reque
     // work resumes on the ordinary clock, so fixture I/O cannot lose a race
     // against an automatically advanced request timeout.
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(270)).await;
-    tokio::time::resume();
-    tokio::time::sleep(Duration::from_millis(2200)).await;
-    assert_eq!(fixture.requests.lock().unwrap().len(), 2);
-
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(40)).await;
+    tokio::time::advance(Duration::from_secs(16)).await;
     tokio::time::resume();
     tokio::time::timeout(Duration::from_secs(4), async {
-        while store.sync_status().await.unwrap().last_success_at == first_success {
+        while store.summary().await.unwrap().ready_scans != 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("pending scan was not discovered before the next full poll");
+    assert_eq!(
+        store.sync_status().await.unwrap().last_success_at,
+        first_success
+    );
+    assert_eq!(store.summary().await.unwrap().total, 1);
+    {
+        let requests = fixture.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests.last().unwrap().contains("id=mail-a"));
+    }
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(290)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while store.summary().await.unwrap().total != 2 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .unwrap();
-    assert_eq!(fixture.requests.lock().unwrap().len(), 4);
+    assert_eq!(fixture.requests.lock().unwrap().len(), 5);
     assert_eq!(store.summary().await.unwrap().total, 2);
     assert_eq!(store.summary().await.unwrap().ready_scans, 1);
     assert_eq!(
@@ -685,4 +700,29 @@ async fn timestamp_storage_deadlines_keep_the_three_day_inclusive_boundary() {
         2
     );
     store.close().await.unwrap();
+}
+
+#[test]
+fn review_suggestions_require_a_matching_collector_notice_and_a_ready_pdf() {
+    use ha_mail::models::{InboxItem, PropertyReview};
+    let mut mail = support::item("example", "location-a", Some("completed"))
+        .snapshot(100)
+        .unwrap();
+    mail.sender = "Los Angeles County Treasurer and Tax Collector".into();
+    mail.summary = Some("A supplemental property tax bill is enclosed.".into());
+    assert_eq!(
+        InboxItem::new(mail.clone(), true).property_review,
+        Some(PropertyReview::Suggested)
+    );
+    assert_eq!(InboxItem::new(mail.clone(), false).property_review, None);
+    mail.scan_status = "processing".into();
+    assert_eq!(InboxItem::new(mail.clone(), true).property_review, None);
+    mail.scan_status = "completed".into();
+    mail.sender = "Example Insurance".into();
+    assert_eq!(
+        InboxItem::new(mail.clone(), true).property_review,
+        Some(PropertyReview::Available)
+    );
+    mail.has_pdf = false;
+    assert_eq!(InboxItem::new(mail, true).property_review, None);
 }

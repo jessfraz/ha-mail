@@ -59,7 +59,6 @@ jobs:
           python-version: "3.14"
           enable-cache: true
       - run: uv sync --frozen
-      - run: uv run --frozen playwright install --with-deps chromium
       - run: node --check web/app.js
       - run: MAIL_BROWSER_PYTHON="$PWD/.venv/bin/python" cargo test --locked --test browser -- --ignored
   repository:

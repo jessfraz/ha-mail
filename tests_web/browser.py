@@ -9,12 +9,26 @@ import json
 import os
 import sys
 import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Browser, Page, Route, expect, sync_playwright
+
+
+@contextmanager
+def test_browser() -> Generator[Browser]:
+    """Use existing Chrome for local checks and the runner's Chrome in CI."""
+    with sync_playwright() as playwright:
+        if endpoint := os.environ.get("MAIL_CHROME_CDP"):
+            # Disconnect on exit. Each caller releases its own pages/contexts.
+            yield playwright.chromium.connect_over_cdp(endpoint)
+        else:
+            with playwright.chromium.launch(channel="chrome") as browser:
+                yield browser
 
 
 def card_hover(page: Page) -> None:
@@ -39,8 +53,10 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     expect(page.locator(".mail-card img")).to_have_count(0)
     card_hover(page)
     envelopes: list[Route] = []
-    page.route("**/v1/items/mail-a/envelope", lambda route: envelopes.append(route))
-    with page.expect_request("**/v1/items/mail-a/envelope"):
+    page.route(
+        "**/v1/instances/*/items/mail-a/envelope", lambda route: envelopes.append(route)
+    )
+    with page.expect_request("**/v1/instances/*/items/mail-a/envelope"):
         page.get_by_role("button", name="Example Sender", exact=True).click()
     expect(page.get_by_role("dialog")).to_be_visible()
     expect(page.get_by_role("dialog")).to_contain_text("<img src=x onerror=alert(1)>")
@@ -56,18 +72,18 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
         ),
     )
     expect(image).to_have_js_property("naturalWidth", 1)
-    page.unroute("**/v1/items/mail-a/envelope")
+    page.unroute("**/v1/instances/*/items/mail-a/envelope")
     page.get_by_role("button", name="Download scan PDF", exact=True).click()
     expect(page.locator("#detail-error")).to_be_visible()
     expect(page.get_by_role("dialog")).to_be_visible()
     page.route(
-        "**/v1/items/mail-a/ocr",
+        "**/v1/instances/*/items/mail-a/ocr",
         lambda route: route.fulfill(json={"pages": ["Fictional OCR text"]}),
     )
     page.get_by_role("button", name="Read OCR text", exact=True).click()
     expect(page.get_by_role("heading", name="OCR text", exact=True)).to_be_focused()
     expect(page.get_by_role("dialog")).to_contain_text("Fictional OCR text")
-    page.unroute("**/v1/items/mail-a/ocr")
+    page.unroute("**/v1/instances/*/items/mail-a/ocr")
     page.keyboard.press("Escape")
     expect(page.get_by_role("dialog")).not_to_be_visible()
     expect(
@@ -79,7 +95,7 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     heading = page.get_by_role("heading", name="Mail & scans", exact=True)
     before_refresh = heading.bounding_box()
     pending: list[Route] = []
-    page.route("**/v1/items?**", lambda route: pending.append(route))
+    page.route("**/v1/inbox?**", lambda route: pending.append(route))
     page.get_by_role("button", name="Search", exact=True).click()
     expect(page.locator("#items")).to_have_attribute("aria-busy", "true")
     after_refresh = heading.bounding_box()
@@ -88,7 +104,7 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     assert len(pending) == 1
     pending[0].continue_()
     expect(page.locator("#items")).to_have_attribute("aria-busy", "false")
-    page.unroute("**/v1/items?**")
+    page.unroute("**/v1/inbox?**")
     page.get_by_label("Sender or summary", exact=True).fill("not-present")
     page.get_by_role("button", name="Search", exact=True).click()
     expect(page.locator(".mail-card")).to_have_count(0)
@@ -142,12 +158,12 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     expect(page.locator("#app-version")).to_have_text(version)
     page.route(
-        "**/v1/items?**", lambda route: route.fulfill(status=503, body="unavailable")
+        "**/v1/inbox?**", lambda route: route.fulfill(status=503, body="unavailable")
     )
     page.get_by_role("button", name="Search", exact=True).click()
     expect(page.locator("#notice")).not_to_have_text("Loading mail…")
     expect(page.locator("#error")).to_be_visible()
-    page.unroute("**/v1/items?**")
+    page.unroute("**/v1/inbox?**")
     if native:
         page.route(
             "**/v1/system", lambda route: route.fulfill(status=401, body="expired")
@@ -160,10 +176,9 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
 
 def automatic_sync(origin: str) -> None:
     """Observe real worker ingestion, then a later durable native-store update."""
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+    with test_browser() as browser:
+        page = browser.new_page()
         try:
-            page = browser.new_page()
             page.clock.install()
             posts = []
             page.on(
@@ -288,15 +303,14 @@ def automatic_sync(origin: str) -> None:
             expect(page.locator("#app")).not_to_be_visible()
             assert posts == []
         finally:
-            browser.close()
+            page.close()
 
 
 def onboarding_discovery(origin: str, scenario: str) -> None:
     """Use real unbound native state and a controlled provider lookup boundary."""
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+    with test_browser() as browser:
+        page = browser.new_page()
         try:
-            page = browser.new_page()
             page.clock.install()
             lookups: list[Route] = []
 
@@ -349,7 +363,7 @@ def onboarding_discovery(origin: str, scenario: str) -> None:
             assert len(lookups) == 2
             assert page.get_by_label("Stable location", exact=True).input_value() == ""
         finally:
-            browser.close()
+            page.close()
 
 
 def visual_review(browser: Browser, origin: str, output: Path) -> None:
@@ -480,9 +494,13 @@ def visual_device(
             ),
         )
         page.route(
-            "**/v1/items?**",
+            "**/v1/inbox?**",
             lambda route: route.fulfill(
-                json={"items": [] if first else rows, "next_page_token": None}
+                json={
+                    "items": [] if first else rows,
+                    "next_page_token": None,
+                    "instance_id": "00000000-0000-4000-8000-000000000001",
+                }
             ),
         )
 
@@ -490,7 +508,7 @@ def visual_device(
             item_id = route.request.url.rsplit("/", 1)[-1]
             route.fulfill(json=next(item for item in rows if item["id"] == item_id))
 
-        page.route("**/v1/items/fictional-*", mail_detail)
+        page.route("**/v1/instances/*/items/fictional-*", mail_detail)
         page.route(
             "**/v1/operations/" + str(operation["id"]),
             lambda route: route.fulfill(json=operation),
@@ -591,6 +609,65 @@ def visual_device(
         context.close()
 
 
+def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> None:
+    """Click the real Mail action at each viewport, then verify the private locator."""
+    for name, width, height in [
+        ("phone", 390, 844),
+        ("tablet", 820, 1180),
+        ("desktop", 1440, 900),
+    ]:
+        with browser.new_context(
+            viewport={"width": width, "height": height}
+        ) as context:
+            page = context.new_page()
+            page.goto(ingress)
+            expect(page.locator(".mail-card")).to_have_count(1)
+            item = page.get_by_role("button", name="Example Sender", exact=True)
+            item.click()
+            link = page.get_by_role("link", name="Review in Property", exact=True)
+            expect(link).to_have_count(0)
+            page.get_by_role("button", name="Close mail details", exact=True).click()
+
+            # The coordinator's short-lived presence enables the optional panel.
+            def connected(route: Route) -> None:
+                response = route.fetch()
+                body = response.json()
+                for row in body["items"]:
+                    row.update(
+                        property_review="suggested",
+                        sender="Example County Office",
+                        summary="Supplemental tax bill enclosed.",
+                        has_envelope=False,
+                        clear_at=None,
+                    )
+                route.fulfill(response=response, json=body)
+
+            page.route("**/v1/inbox?**", connected)
+            # Card open must not wait on a second metadata round trip.
+            page.route("**/v1/instances/*/items/mail-a", lambda route: route.abort())
+            page.get_by_role("button", name="Refresh", exact=True).click()
+            expect(
+                page.get_by_text("Property review suggested", exact=True)
+            ).to_be_visible()
+            page.get_by_role("button", name="Example County Office", exact=True).click()
+            expect(link).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert page.get_by_role("dialog").evaluate(
+                "dialog => dialog.scrollWidth <= dialog.clientWidth"
+            )
+            system = context.request.get(ingress + "v1/system").json()
+            target = f"/property-mail-review/{system['binding']['instance_id']}/mail-a"
+            expect(link).to_have_attribute("href", target)
+            if captures:
+                page.screenshot(path=str(captures / f"review-{name}.png"))
+            page.route(
+                "**/property-mail-review/**",
+                lambda route: route.fulfill(body="Fictional Property receiver"),
+            )
+            link.click()
+            expect(page).to_have_url(urlsplit(ingress)._replace(path=target).geturl())
+
+
 def main() -> None:
     if sys.argv[1] == "--onboarding":
         onboarding_discovery(sys.argv[2], sys.argv[3])
@@ -642,21 +719,15 @@ def main() -> None:
     thread = threading.Thread(target=proxy.serve_forever, daemon=True)
     thread.start()
     try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
-            try:
-                capture = os.environ.get("MAIL_UI_CAPTURE_DIR")
-                if capture:
-                    visual_review(browser, native, Path(capture))
-                exercise(browser.new_page(), native, native=True, version=version)
-                exercise(
-                    browser.new_page(),
-                    f"http://127.0.0.1:{proxy.server_port}{prefix}/",
-                    native=False,
-                    version=version,
-                )
-            finally:
-                browser.close()
+        with test_browser() as browser:
+            ingress_url = f"http://127.0.0.1:{proxy.server_port}{prefix}/"
+            capture = os.environ.get("MAIL_UI_CAPTURE_DIR")
+            if capture:
+                visual_review(browser, native, Path(capture))
+            with browser.new_context() as context:
+                exercise(context.new_page(), native, native=True, version=version)
+                exercise(context.new_page(), ingress_url, native=False, version=version)
+            review_navigation(browser, ingress_url, Path(capture) if capture else None)
     finally:
         proxy.shutdown()
         proxy.server_close()
