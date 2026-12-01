@@ -613,7 +613,9 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
     """Click the real Mail action at each viewport, then verify the private locator."""
     for name, width, height in [
         ("phone", 390, 844),
+        ("phone-landscape", 844, 390),
         ("tablet", 820, 1180),
+        ("tablet-landscape", 1180, 820),
         ("desktop", 1440, 900),
     ]:
         with browser.new_context(

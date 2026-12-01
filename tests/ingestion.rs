@@ -726,3 +726,38 @@ fn review_suggestions_require_a_matching_collector_notice_and_a_ready_pdf() {
     mail.has_pdf = false;
     assert_eq!(InboxItem::new(mail, true).property_review, None);
 }
+
+#[tokio::test]
+async fn unchanged_pending_scans_back_off_between_full_sweeps() {
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(
+        &directory.path().join("mail.sqlite3"),
+        Environment::Sandbox,
+        Some("location-a"),
+    )
+    .await
+    .unwrap();
+    let fixture = Fixture::new(vec![item("waiting", "location-a", Some("processing"))]);
+    let stable = Stable::with_origin("fixture-key", &fixture.origin).unwrap();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(worker(store.clone(), stable, 300, stopped));
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while !store.sync_status().await.unwrap().initial_sync_complete {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for expected_requests in [3, 3, 4] {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(16)).await;
+        tokio::time::resume();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(fixture.requests.lock().unwrap().len(), expected_requests);
+    }
+    stop.send(true).unwrap();
+    task.await.unwrap().unwrap();
+    store.close().await.unwrap();
+}

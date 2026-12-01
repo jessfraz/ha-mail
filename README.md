@@ -16,8 +16,9 @@ bound to one location and environment.
 Sync starts automatically once the key and location are ready, then repeats
 every five minutes. Change `poll_seconds` in the app options to use another
 interval. While an active scan is processing, Mail also checks up to 12 pending
-items every 15 seconds. Both paths honor provider rate limits and continue
-when the dashboard is closed.
+items after 15 seconds. If scans keep processing, those checks back off toward
+the regular interval. Both paths honor provider rate limits and continue when
+the dashboard is closed.
 
 Install the companion integration from this repository through Marketplace or
 HACS, then add **Mail** in Devices & services. Supervisor discovery pairs it
