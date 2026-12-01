@@ -4,6 +4,7 @@ import re
 from urllib.parse import urlencode
 
 from aiohttp import ClientError, web
+from homeassistant.auth.models import User
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.http import HomeAssistantView
@@ -33,6 +34,75 @@ def loaded_coordinator(hass: HomeAssistant) -> MailCoordinator | None:
         if entry.state is ConfigEntryState.LOADED:
             return entry.runtime_data
     return None
+
+
+async def async_read_scan(
+    hass: HomeAssistant, user: User, instance_id: str, item_id: str, revision: int
+) -> tuple[str, ...]:
+    """Read canonical OCR at one mailbox/item revision for a request's HA user."""
+    if not user.is_active or not user.is_admin:
+        raise web.HTTPForbidden
+    if not re.fullmatch(_UUID, instance_id) or not re.fullmatch(_ID, item_id):
+        raise web.HTTPNotFound
+    if type(revision) is not int or revision <= 0:
+        raise web.HTTPBadRequest
+    coordinator = loaded_coordinator(hass)
+    if coordinator is None:
+        raise web.HTTPServiceUnavailable
+    path = f"/v1/instances/{instance_id}/items/{item_id}"
+
+    async def check_access() -> None:
+        current_user = await hass.auth.async_get_user(user.id)
+        if (
+            current_user is None
+            or not current_user.is_active
+            or not current_user.is_admin
+        ):
+            raise web.HTTPForbidden
+        if loaded_coordinator(hass) is not coordinator:
+            raise web.HTTPServiceUnavailable
+
+    async def read(endpoint: str) -> object:
+        await check_access()
+        try:
+            response = await coordinator.client.request(
+                "GET", endpoint, actor=Actor(user_id=user.id, admin=True)
+            )
+        except (ClientError, TimeoutError, ResponseTooLarge) as err:
+            raise web.HTTPBadGateway from err
+        await check_access()
+        if response.status == 404:
+            raise web.HTTPNotFound
+        if response.status == 409:
+            raise web.HTTPConflict
+        if response.status != 200:
+            raise web.HTTPBadGateway
+        try:
+            return response.json()
+        except ValueError as err:
+            raise web.HTTPBadGateway from err
+
+    async def check_revision() -> None:
+        item = await read(path)
+        if not isinstance(item, dict) or item.get("id") != item_id:
+            raise web.HTTPBadGateway
+        if (
+            item.get("revision") != revision
+            or item.get("scan_status") != "completed"
+            or item.get("has_pdf") is not True
+            or item.get("has_ocr") is not True
+        ):
+            raise web.HTTPConflict
+
+    await check_revision()
+    result = await read(path + "/ocr")
+    if not isinstance(result, dict):
+        raise web.HTTPBadGateway
+    pages = result.get("pages")
+    if not isinstance(pages, list) or not all(isinstance(page, str) for page in pages):
+        raise web.HTTPBadGateway
+    await check_revision()
+    return tuple(pages)
 
 
 class MailView(HomeAssistantView):

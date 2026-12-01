@@ -35,6 +35,11 @@ Mail dashboard and select **Review in Property**. Mail suggests review when a
 Los Angeles County tax collector sends a scan summarized as a supplemental tax bill.
 Property checks the source against the bound parcel and previews any change.
 The link identifies one item in one mailbox and requires administrator access.
+A companion can call `custom_components.ha_mail.http.async_read_scan(hass, user,
+instance_id, item_id, revision)` with the authenticated Home Assistant user
+to re-read the ordered OCR pages. The call checks the selected revision and
+mailbox before and after the provider read. Consumers that retain source
+evidence should also compare a digest of the pages when reopening a scan.
 
 ## CLI
 

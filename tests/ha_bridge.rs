@@ -13,19 +13,20 @@ async fn real_home_assistant_bridge_reads_rust_service_and_preserves_authorizati
     )
     .await
     .unwrap();
+    let mut item = support::item("mail-a", "location-a", Some("completed"));
+    item.scan_details.as_mut().unwrap().ocr_result_urls =
+        Some(vec!["https://example.invalid/ocr".into()]);
     store
         .ingest_page(
             "location-a",
-            &[support::item("mail-a", "location-a", Some("completed"))
-                .snapshot(100)
-                .unwrap()],
+            &[item.snapshot(100).unwrap()],
             true,
             None,
             true,
         )
         .await
         .unwrap();
-    let fixture = support::Fixture::new(vec![]);
+    let fixture = support::Fixture::new(vec![item]);
     let context = api::Context::new(
         store.clone(),
         Stable::with_origin("fixture-key", &fixture.origin).unwrap(),
