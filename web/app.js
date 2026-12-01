@@ -11,7 +11,8 @@ let nextPage = null;
 let nextLocationPage = null;
 let loading = false;
 let syncState = null;
-let scansPending = false;
+let pendingCount = 0;
+let quickScanRefreshUntil = 0;
 let openScan = null;
 let systemState = null;
 let pendingOperation = null;
@@ -375,7 +376,7 @@ function scheduleRefresh() {
   clearTimeout(refreshTimer);
   if (!active || closed || document.hidden) return;
   const firstSync = systemState?.binding && !syncState?.initial_sync_complete && !syncState?.error_code;
-  const delay = pendingOperation || firstSync ? 2000 : scansPending ? 5000 : 30000;
+  const delay = pendingOperation || firstSync ? 2000 : pendingCount > 0 && Date.now() < quickScanRefreshUntil ? 5000 : 30000;
   refreshTimer = setTimeout(() => refresh(true).catch(() => {}), delay);
 }
 function refresh(background = false, retryLocations = false) {
@@ -393,7 +394,9 @@ function refresh(background = false, retryLocations = false) {
         pendingOperation ? json(`v1/operations/${pendingOperation.id}`, options) : null,
       ]);
       if (controller.signal.aborted || closed) return;
-      active = true; systemState = system; syncState = status; scansPending = summary.pending_scans > 0;
+      active = true; systemState = system; syncState = status;
+      if (summary.pending_scans !== pendingCount) quickScanRefreshUntil = Date.now() + 120000;
+      pendingCount = summary.pending_scans;
       if (operation) {
         if (operation.state === "failed") manualFailure = { code: operation.error_code || "sync_failed", lastSuccess: status.last_success_at };
         pendingOperation = ["queued", "running"].includes(operation.state) ? { ...pendingOperation, ...operation } : null;

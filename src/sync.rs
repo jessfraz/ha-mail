@@ -85,6 +85,13 @@ pub async fn sweep(store: &Store, stable: &Stable) -> Result<(), SyncFailure> {
     }
 }
 
+const FIRST_SCAN_CHECK_SECONDS: u64 = 15;
+
+struct PendingBatch {
+    next: Option<PendingScan>,
+    still_waiting: bool,
+}
+
 /// A targeted read has no authority over the full sweep's checkpoint or
 /// success time. Rotate through active pending items without fetching assets.
 async fn refresh_pending(
@@ -92,13 +99,16 @@ async fn refresh_pending(
     stable: &Stable,
     location: &str,
     cursor: Option<&PendingScan>,
-) -> Result<Option<PendingScan>, SyncFailure> {
+) -> Result<PendingBatch, SyncFailure> {
     let mut pending = store
         .pending_scans(cursor)
         .await
         .map_err(|_| "storage_unavailable")?;
     if pending.is_empty() {
-        return Ok(None);
+        return Ok(PendingBatch {
+            next: None,
+            still_waiting: false,
+        });
     }
     let ids: Vec<_> = pending.iter().map(|item| item.id.as_str()).collect();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -112,10 +122,15 @@ async fn refresh_pending(
         .update_pending_items(location, &updates)
         .await
         .map_err(|_| "storage_unavailable")?;
-    Ok(if pending.len() == usize::from(PENDING_SCAN_BATCH) {
+    let still_waiting = updates.iter().all(|item| item.scan_status == "processing");
+    let next = if pending.len() == usize::from(PENDING_SCAN_BATCH) {
         pending.pop()
     } else {
         None
+    };
+    Ok(PendingBatch {
+        next,
+        still_waiting,
     })
 }
 
@@ -131,6 +146,7 @@ pub async fn worker(
     let mut provider_not_before = next_poll;
     let mut next_scan_check = next_poll;
     let mut pending_cursor = None;
+    let mut scan_delay = FIRST_SCAN_CHECK_SECONDS;
     loop {
         tokio::select! { _ = stopped.changed() => break, _ = ticker.tick() => {} }
         if *stopped.borrow() {
@@ -153,9 +169,14 @@ pub async fn worker(
                 };
                 let now = tokio::time::Instant::now();
                 let delay = match refreshed {
-                    Ok(cursor) => {
-                        pending_cursor = cursor;
-                        15
+                    Ok(batch) => {
+                        pending_cursor = batch.next;
+                        scan_delay = if batch.still_waiting {
+                            scan_delay.saturating_mul(2).min(interval.max(60))
+                        } else {
+                            FIRST_SCAN_CHECK_SECONDS
+                        };
+                        scan_delay
                     }
                     Err(error) => {
                         provider_not_before =
@@ -179,7 +200,7 @@ pub async fn worker(
         let now = tokio::time::Instant::now();
         next_poll = now + std::time::Duration::from_secs(interval.max(60));
         next_scan_check = if result.is_ok() {
-            now + std::time::Duration::from_secs(15)
+            now + std::time::Duration::from_secs(FIRST_SCAN_CHECK_SECONDS)
         } else {
             next_poll
         };

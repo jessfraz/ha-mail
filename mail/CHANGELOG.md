@@ -1,7 +1,7 @@
 # 0.1.10
 
 Open ready scans in Property for review. Mail suggests supplemental tax bills
-when their sender and summary match. Known pending scans update every 15 seconds.
+when their sender and summary match. Pending scans get an early check after 15 seconds.
 Open their saved details immediately and read multi-page OCR two pages at a time.
 
 # 0.1.6
