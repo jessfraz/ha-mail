@@ -1,12 +1,20 @@
 """Assertions cross the actual Core HTTP bridge and Rust service."""
 
+import json
+from unittest.mock import patch
+
+import pytest
+from aiohttp import web
+from homeassistant.auth.models import User
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.ha_mail._app_kit.version import LOADED_VERSION
+from custom_components.ha_mail.client import Actor, BackendResponse
 from custom_components.ha_mail.const import DOMAIN
+from custom_components.ha_mail.http import async_read_scan
 from custom_components.ha_mail.repairs import VERSION_REPAIR
 
 
@@ -118,3 +126,56 @@ async def test_entities_and_diagnostics_do_not_contain_mail_contents(
         "initial_sync_complete": True,
         "sync_problem": False,
     }
+
+
+@pytest.mark.parametrize("interruption", ["none", "unload", "deactivate", "replace"])
+async def test_canonical_scan_requires_live_admin_and_coordinator(
+    hass: HomeAssistant,
+    hass_client: ClientSessionGenerator,
+    hass_admin_user: User,
+    hass_user: User,
+    entry: MockConfigEntry,
+    interruption: str,
+) -> None:
+    client = await hass_client()
+    system = await (await client.get("/api/ha_mail/v1/system")).json()
+    instance = system["binding"]["instance_id"]
+    item = await (await client.get("/api/ha_mail/v1/items/mail-a")).json()
+    revision = item["revision"]
+    with pytest.raises(web.HTTPForbidden):
+        await async_read_scan(hass, hass_user, instance, "mail-a", revision)
+    with pytest.raises(web.HTTPConflict):
+        await async_read_scan(hass, hass_admin_user, instance, "mail-a", revision + 1)
+    backend = entry.runtime_data.client
+    request = backend.request
+    ocr_requested = False
+
+    async def read(method: str, path: str, *, actor: Actor) -> BackendResponse:
+        nonlocal ocr_requested
+        if not path.endswith("/ocr"):
+            response = await request(method, path, actor=actor)
+            if ocr_requested and interruption == "replace":
+                replaced = {**item, "revision": revision + 1}
+                return BackendResponse(200, json.dumps(replaced).encode(), {})
+            return response
+        ocr_requested = True
+        assert actor.user_id == hass_admin_user.id and actor.admin
+        if interruption == "unload":
+            assert await hass.config_entries.async_unload(entry.entry_id)
+        elif interruption == "deactivate":
+            await hass.auth.async_deactivate_user(hass_admin_user)
+        return BackendResponse(200, b'{"pages":["first","second"]}', {})
+
+    with patch.object(backend, "request", side_effect=read):
+        scan = async_read_scan(hass, hass_admin_user, instance, "mail-a", revision)
+        if interruption == "none":
+            assert await scan == ("first", "second")
+        elif interruption == "unload":
+            with pytest.raises(web.HTTPServiceUnavailable):
+                await scan
+        elif interruption == "deactivate":
+            with pytest.raises(web.HTTPForbidden):
+                await scan
+        else:
+            with pytest.raises(web.HTTPConflict):
+                await scan
