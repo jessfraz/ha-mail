@@ -143,11 +143,18 @@ impl Fixture {
                         .query_pairs()
                         .find(|(k, _)| k == "archived")
                         .is_some_and(|(_, v)| v == "true");
+                    let ids = target
+                        .query_pairs()
+                        .filter_map(|(key, value)| (key == "id").then(|| value.into_owned()))
+                        .collect::<Vec<_>>();
                     let nodes = data
                         .lock()
                         .unwrap()
                         .iter()
-                        .filter(|item| item.archived_at.is_some() == archived)
+                        .filter(|item| {
+                            item.archived_at.is_some() == archived
+                                && (ids.is_empty() || ids.contains(&item.id))
+                        })
                         .cloned()
                         .collect();
                     (

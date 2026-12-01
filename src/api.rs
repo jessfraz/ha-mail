@@ -1,10 +1,10 @@
 use crate::{
     installation::{Installation, InstallationReport, PresenceReport},
     models::{
-        Binding, Environment, Event, ListQuery, MailItem, Ocr, Page, Summary, SyncOperation,
-        SyncStatus,
+        Binding, Environment, Event, InboxItem, InboxPage, ListQuery, MailItem, Ocr, Page, Summary,
+        SyncOperation, SyncStatus,
     },
-    stable::{Connection, Location, ProviderError, Stable},
+    stable::{Connection, DocumentKind, Location, ProviderError, Stable},
     store::Store,
 };
 use anyhow::{Context as _, Result};
@@ -172,6 +172,11 @@ struct ItemPath {
     id: String,
 }
 #[derive(Deserialize, JsonSchema)]
+struct ScopedItemPath {
+    instance: uuid::Uuid,
+    id: String,
+}
+#[derive(Deserialize, JsonSchema)]
 struct OperationPath {
     id: uuid::Uuid,
 }
@@ -229,6 +234,30 @@ async fn items_list(
         request.context().store.list(&query.into_inner()).await?,
     ))
 }
+#[endpoint {method=GET,path="/v1/inbox",tags=["mail"]}]
+async fn inbox(
+    request: RequestContext<Arc<Context>>,
+    query: Query<ListQuery>,
+) -> Result<Private<InboxPage>, HttpError> {
+    administrator(&request)?;
+    let context = request.context();
+    let page = context.store.list(&query.into_inner()).await?;
+    let connected = context.installation.report().await.property_review;
+    Ok(private(InboxPage {
+        instance_id: context
+            .store
+            .binding()
+            .await?
+            .map(|binding| binding.instance_id),
+        items: page
+            .items
+            .into_iter()
+            .map(|item| InboxItem::new(item, connected))
+            .collect(),
+        next_page_token: page.next_page_token,
+    }))
+}
+
 #[endpoint {method=GET,path="/v1/items/{id}",tags=["mail"]}]
 async fn item_get(
     request: RequestContext<Arc<Context>>,
@@ -239,6 +268,17 @@ async fn item_get(
         request.context().store.item(&path.into_inner().id).await?,
     ))
 }
+#[endpoint {method=GET,path="/v1/instances/{instance}/items/{id}",tags=["mail"]}]
+async fn scoped_item(
+    request: RequestContext<Arc<Context>>,
+    path: Path<ScopedItemPath>,
+) -> Result<Private<MailItem>, HttpError> {
+    administrator(&request)?;
+    let path = path.into_inner();
+    checked_binding(request.context(), Some(path.instance)).await?;
+    Ok(private(request.context().store.item(&path.id).await?))
+}
+
 #[endpoint {method=GET,path="/v1/items/{id}/events",tags=["mail"]}]
 async fn item_events(
     request: RequestContext<Arc<Context>>,
@@ -277,36 +317,79 @@ async fn event_head(
     authenticate(&request)?;
     Ok(private(request.context().store.event_head().await?))
 }
-async fn observed_item(
+async fn checked_binding(
     context: &Context,
-    id: &str,
-) -> Result<crate::stable::ProviderItem, HttpError> {
-    context.store.item(id).await?;
+    instance: Option<uuid::Uuid>,
+) -> Result<Binding, HttpError> {
     let binding = context
         .store
         .binding()
         .await?
         .ok_or_else(|| fail(Status::CONFLICT, "location_required"))?;
+    if instance.is_some_and(|expected| expected != binding.instance_id) {
+        return Err(fail(Status::NOT_FOUND, "mailbox_not_found"));
+    }
+    Ok(binding)
+}
+
+async fn observed_item(
+    context: &Context,
+    id: &str,
+    instance: Option<uuid::Uuid>,
+) -> Result<crate::stable::ProviderItem, HttpError> {
+    let binding = checked_binding(context, instance).await?;
+    context.store.item(id).await?;
     context
         .stable
         .item(id, &binding.location_id)
         .await
         .map_err(provider)
 }
+
+async fn item_document(
+    context: &Context,
+    id: &str,
+    instance: Option<uuid::Uuid>,
+    kind: DocumentKind,
+) -> Result<Response<Body>, HttpError> {
+    let item = observed_item(context, id, instance).await?;
+    let document = context
+        .stable
+        .document(&item, kind)
+        .await
+        .map_err(provider)?;
+    document_response(document.bytes, document.content_type)
+}
+
 #[endpoint {method=GET,path="/v1/items/{id}/pdf",tags=["documents"]}]
 async fn pdf(
     request: RequestContext<Arc<Context>>,
     path: Path<ItemPath>,
 ) -> Result<Response<Body>, HttpError> {
     administrator(&request)?;
-    let item = observed_item(request.context(), &path.into_inner().id).await?;
-    let document = request
-        .context()
-        .stable
-        .document(&item, true)
-        .await
-        .map_err(provider)?;
-    document_response(document.bytes, document.content_type)
+    item_document(
+        request.context(),
+        &path.into_inner().id,
+        None,
+        DocumentKind::Pdf,
+    )
+    .await
+}
+
+#[endpoint {method=GET,path="/v1/instances/{instance}/items/{id}/pdf",tags=["documents"]}]
+async fn scoped_pdf(
+    request: RequestContext<Arc<Context>>,
+    path: Path<ScopedItemPath>,
+) -> Result<Response<Body>, HttpError> {
+    administrator(&request)?;
+    let path = path.into_inner();
+    item_document(
+        request.context(),
+        &path.id,
+        Some(path.instance),
+        DocumentKind::Pdf,
+    )
+    .await
 }
 #[endpoint {method=GET,path="/v1/items/{id}/envelope",tags=["documents"]}]
 async fn envelope(
@@ -314,30 +397,57 @@ async fn envelope(
     path: Path<ItemPath>,
 ) -> Result<Response<Body>, HttpError> {
     administrator(&request)?;
-    let item = observed_item(request.context(), &path.into_inner().id).await?;
-    let document = request
-        .context()
-        .stable
-        .document(&item, false)
-        .await
-        .map_err(provider)?;
-    document_response(document.bytes, document.content_type)
+    item_document(
+        request.context(),
+        &path.into_inner().id,
+        None,
+        DocumentKind::Envelope,
+    )
+    .await
 }
+
+#[endpoint {method=GET,path="/v1/instances/{instance}/items/{id}/envelope",tags=["documents"]}]
+async fn scoped_envelope(
+    request: RequestContext<Arc<Context>>,
+    path: Path<ScopedItemPath>,
+) -> Result<Response<Body>, HttpError> {
+    administrator(&request)?;
+    let path = path.into_inner();
+    item_document(
+        request.context(),
+        &path.id,
+        Some(path.instance),
+        DocumentKind::Envelope,
+    )
+    .await
+}
+
+async fn scan_text(
+    context: &Context,
+    id: &str,
+    instance: Option<uuid::Uuid>,
+) -> Result<Private<Ocr>, HttpError> {
+    let item = observed_item(context, id, instance).await?;
+    Ok(private(context.stable.ocr(&item).await.map_err(provider)?))
+}
+
 #[endpoint {method=GET,path="/v1/items/{id}/ocr",tags=["documents"]}]
 async fn ocr(
     request: RequestContext<Arc<Context>>,
     path: Path<ItemPath>,
 ) -> Result<Private<Ocr>, HttpError> {
     administrator(&request)?;
-    let item = observed_item(request.context(), &path.into_inner().id).await?;
-    Ok(private(
-        request
-            .context()
-            .stable
-            .ocr(&item)
-            .await
-            .map_err(provider)?,
-    ))
+    scan_text(request.context(), &path.into_inner().id, None).await
+}
+
+#[endpoint {method=GET,path="/v1/instances/{instance}/items/{id}/ocr",tags=["documents"]}]
+async fn scoped_ocr(
+    request: RequestContext<Arc<Context>>,
+    path: Path<ScopedItemPath>,
+) -> Result<Private<Ocr>, HttpError> {
+    administrator(&request)?;
+    let path = path.into_inner();
+    scan_text(request.context(), &path.id, Some(path.instance)).await
 }
 #[endpoint {method=GET,path="/v1/locations",tags=["installation"]}]
 async fn locations(
@@ -570,12 +680,17 @@ async fn schema(request: RequestContext<Arc<Context>>) -> Result<Response<Body>,
 }
 pub fn description() -> Result<ApiDescription<Arc<Context>>> {
     let mut api = ApiDescription::new();
-    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 28] = [
+    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 33] = [
         health.into(),
         system.into(),
         summary.into(),
         items_list.into(),
+        inbox.into(),
         item_get.into(),
+        scoped_item.into(),
+        scoped_pdf.into(),
+        scoped_envelope.into(),
+        scoped_ocr.into(),
         item_events.into(),
         events.into(),
         event_head.into(),

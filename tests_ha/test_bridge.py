@@ -41,6 +41,21 @@ async def test_admin_can_read_mail_through_real_bridge(
     ).status == 404
 
 
+async def test_review_links_are_scoped_to_the_bound_mailbox(
+    hass_client: ClientSessionGenerator, entry: MockConfigEntry
+) -> None:
+    client = await hass_client()
+    system = await (await client.get("/api/ha_mail/v1/system")).json()
+    instance = system["binding"]["instance_id"]
+    path = "/api/ha_mail/v1/instances/{}/items/mail-a"
+    response = await client.get(path.format(instance))
+    assert response.status == 200
+    assert (await response.json())["id"] == "mail-a"
+    for suffix in ["", "/ocr", "/pdf", "/envelope"]:
+        wrong = path.format("00000000-0000-4000-8000-000000000000") + suffix
+        assert (await client.get(wrong)).status == 404
+
+
 async def test_nonadmin_cannot_forge_admin_claims_or_read_contents(
     hass_client: ClientSessionGenerator,
     hass_user_token: str,
@@ -56,6 +71,12 @@ async def test_nonadmin_cannot_forge_admin_claims_or_read_contents(
     ).status == 403
     assert (
         await client.post("/api/ha_mail/v1/sync", json={"idempotency_key": "forged"})
+    ).status == 403
+    assert (
+        await client.get(
+            "/api/ha_mail/v1/instances/00000000-0000-4000-8000-000000000000/items/mail-a/pdf",
+            headers=headers,
+        )
     ).status == 403
     response = await client.get("/api/ha_mail/v1/summary")
     assert response.status == 200

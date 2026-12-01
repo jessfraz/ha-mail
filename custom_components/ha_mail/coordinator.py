@@ -5,7 +5,7 @@ import logging
 from datetime import timedelta
 
 from aiohttp import ClientError
-from homeassistant.components import persistent_notification
+from homeassistant.components import frontend, persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
@@ -67,6 +67,9 @@ class MailCoordinator(DataUpdateCoordinator[MailStatus]):
                 body=json.dumps(
                     {
                         "version": LOADED_VERSION,
+                        "property_review": frontend.async_panel_exists(
+                            self.hass, "property-mail-review"
+                        ),
                         "backup": {"status": "unavailable", "last_backup": None},
                     }
                 ).encode(),

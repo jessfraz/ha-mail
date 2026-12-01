@@ -54,6 +54,58 @@ pub struct MailItem {
     pub revision: i64,
 }
 
+#[derive(Serialize, JsonSchema)]
+pub struct InboxPage {
+    pub instance_id: Option<uuid::Uuid>,
+    pub items: Vec<InboxItem>,
+    pub next_page_token: Option<String>,
+}
+
+/// Dashboard projection. The stored item and the public CLI contract do not depend
+/// on which optional Home Assistant companions happen to be installed.
+#[derive(Serialize, JsonSchema)]
+pub struct InboxItem {
+    #[serde(flatten)]
+    pub item: MailItem,
+    pub property_review: Option<PropertyReview>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyReview {
+    Available,
+    Suggested,
+}
+
+impl InboxItem {
+    pub fn new(item: MailItem, property_connected: bool) -> Self {
+        let reviewable = property_connected && item.has_pdf && item.scan_status == "completed";
+        let property_review = reviewable.then(|| {
+            let sender = item.sender.to_ascii_lowercase();
+            let summary = item
+                .summary
+                .as_deref()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            // A suggestion opens review only. Property checks the original notice,
+            // parcel, bill identity and dates before offering a ledger import.
+            let county =
+                sender.contains("los angeles county") || sender.contains("county of los angeles");
+            let collector = sender.contains("tax collector") || sender.contains("treasurer");
+            let notice = summary.contains("supplemental") && summary.contains("tax bill");
+            if county && collector && notice {
+                PropertyReview::Suggested
+            } else {
+                PropertyReview::Available
+            }
+        });
+        Self {
+            item,
+            property_review,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Page<T> {
