@@ -7,7 +7,7 @@
   <p id="notice" role="status" aria-live="polite"></p><p id="error" role="alert" hidden></p>
   <form id="login" hidden><h1>Connect</h1><p class="muted">The API token stays in this tab’s memory.</p><label for="token">API token</label><input id="token" type="password" autocomplete="off" required><button type="submit">Connect</button></form>
   <div id="app" hidden>
-    <nav class="view-switch" aria-label="Mail views"><button id="mail-tab" type="button" aria-pressed="true">Mail</button><button id="settings-tab" type="button" aria-pressed="false">Settings</button></nav>
+    <nav class="view-switch" aria-label="Mail views"><a id="mail-tab" href="./" aria-current="page">Mail</a><a id="settings-tab" href="#/settings">Settings</a></nav>
     <section id="mail-view" aria-labelledby="mail-heading"><div class="page-heading"><div><p class="eyebrow">Your mailbox</p><h1 id="mail-heading" tabindex="-1">Mail &amp; scans</h1></div><div id="mail-sync-status" class="sync-state" role="status" aria-live="polite"></div></div>
       <div id="counts" class="mail-counts" role="status"></div>
       <form id="filters" class="filters" role="search"><label for="search">Sender or summary<input id="search" type="search" maxlength="200"></label><label for="scan-status">Scan<select id="scan-status"><option value="">All</option><option value="none">Not requested</option><option value="processing">Scanning</option><option value="completed">Scan ready</option></select></label><label class="checkbox"><input id="unread" type="checkbox">Unread only</label><label class="checkbox"><input id="archived" type="checkbox">Archived mail</label><button type="submit" class="quiet">Search</button></form>

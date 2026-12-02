@@ -41,11 +41,11 @@ pub fn item(id: &str, location_id: &str, status: Option<&str>) -> ProviderItem {
         archived_at: None,
         read_at: None,
         clear_at: Some("2026-12-31T12:00:00Z".into()),
-        image_url: Some("https://assets.usestable.com/envelope".into()),
+        image_url: Some("http://assets.example.invalid/envelope".into()),
         shred_details: None,
         scan_details: status.map(|status| Scan {
             status: status.into(),
-            image_url: Some("https://assets.usestable.com/document".into()),
+            image_url: Some("http://assets.example.invalid/document".into()),
             summary: Some("Example summary".into()),
             scan_notice_type: None,
             ocr_result_urls: None,

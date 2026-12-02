@@ -845,3 +845,68 @@ async fn utility_reviews_follow_completed_scan_revisions_and_survive_restart() {
         .unwrap();
     assert!(!store.utility_pending("paper", revision + 1).await.unwrap());
 }
+
+#[tokio::test]
+async fn preview_warmup_starts_with_newest_active_scan_and_respects_provider_backoff() {
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(
+        &directory.path().join("mail.sqlite3"),
+        Environment::Sandbox,
+        Some("location-a"),
+    )
+    .await
+    .unwrap();
+    let older = item("older", "location-a", Some("completed"));
+    let mut newest = item("newest", "location-a", Some("completed"));
+    newest.created_at = Some("2026-02-01T12:00:00Z".into());
+    let mut archived = item("archived", "location-a", Some("completed"));
+    archived.created_at = Some("2026-03-01T12:00:00Z".into());
+    archived.archived_at = Some("2026-04-01T12:00:00Z".into());
+    let fixture = Fixture::new(vec![older, newest, archived]);
+    *fixture.retry_after.lock().unwrap() = 60;
+    let stable = Stable::with_origin("fixture-key", &fixture.origin).unwrap();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(worker(store.clone(), stable, 300, stopped));
+
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while !store.sync_status().await.unwrap().initial_sync_complete {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    *fixture.fault.lock().unwrap() = Some((429, "{}".into()));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.requests.lock().unwrap().len() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(fixture.requests.lock().unwrap()[2].starts_with("GET /v1/mail-items/newest "));
+    let operation = store.enqueue("after-warm-rate-limit").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert_eq!(fixture.requests.lock().unwrap().len(), 3);
+    assert_eq!(
+        store.operation(operation.id).await.unwrap().state,
+        OperationState::Queued
+    );
+
+    *fixture.fault.lock().unwrap() = None;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while store.operation(operation.id).await.unwrap().state != OperationState::Completed {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    stop.send(true).unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(fixture.requests.lock().unwrap().len(), 5);
+    store.close().await.unwrap();
+}

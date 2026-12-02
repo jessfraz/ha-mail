@@ -1,8 +1,10 @@
 use crate::{
+    preview::Warmup,
     stable::Stable,
     store::{PENDING_SCAN_BATCH, PendingScan, Store},
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Duration};
+use tokio::time::Instant;
 
 #[derive(Debug)]
 pub struct SyncFailure {
@@ -13,7 +15,9 @@ impl From<crate::stable::ProviderError> for SyncFailure {
     fn from(error: crate::stable::ProviderError) -> Self {
         Self {
             code: error.code,
-            retry_after: error.retry_after,
+            retry_after: error
+                .retry_after
+                .or((error.code == "provider_rate_limited").then_some(60)),
         }
     }
 }
@@ -86,6 +90,8 @@ pub async fn sweep(store: &Store, stable: &Stable) -> Result<(), SyncFailure> {
 }
 
 const FIRST_SCAN_CHECK_SECONDS: u64 = 15;
+const PREVIEW_WARM_INTERVAL: Duration = Duration::from_secs(30);
+const PREVIEW_WARM_BUDGET: Duration = Duration::from_secs(5);
 
 struct PendingBatch {
     next: Option<PendingScan>,
@@ -142,11 +148,14 @@ pub async fn worker(
 ) -> Result<(), crate::error::Error> {
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut next_poll = tokio::time::Instant::now();
+    let mut next_poll = Instant::now();
     let mut provider_not_before = next_poll;
     let mut next_scan_check = next_poll;
     let mut pending_cursor = None;
     let mut scan_delay = FIRST_SCAN_CHECK_SECONDS;
+    let mut warmup = Warmup::default();
+    let mut next_warm = next_poll;
+    let mut may_warm = false;
     loop {
         tokio::select! { _ = stopped.changed() => break, _ = ticker.tick() => {} }
         if *stopped.borrow() {
@@ -157,7 +166,7 @@ pub async fn worker(
         };
         // Manual requests bypass the normal poll interval, never provider backoff.
         // Leave them queued until a request can actually start.
-        if tokio::time::Instant::now() < provider_not_before {
+        if Instant::now() < provider_not_before || store.previews().available_at().await.is_some() {
             continue;
         }
         let operation = store.claim().await?;
@@ -179,17 +188,39 @@ pub async fn worker(
                         scan_delay
                     }
                     Err(error) => {
+                        if error.code == "provider_rate_limited"
+                            && let Some(seconds) = error.retry_after
+                        {
+                            store.previews().defer_provider(seconds).await;
+                        }
                         provider_not_before =
                             now + std::time::Duration::from_secs(error.retry_after.unwrap_or(0));
                         interval.max(60)
                     }
                 };
-                next_scan_check = now + std::time::Duration::from_secs(delay);
+                next_scan_check = now + Duration::from_secs(delay);
+            } else if may_warm && Instant::now() >= next_warm {
+                // Polling, requested syncs, and pending scan refresh all have
+                // first claim. Spend at most one short slot on recent previews.
+                tokio::select! {
+                    _ = stopped.changed() => break,
+                    _ = tokio::time::timeout(
+                        PREVIEW_WARM_BUDGET,
+                        store.previews().warm_recent(&store, &stable, &binding, &mut warmup),
+                    ) => {}
+                }
+                next_warm = Instant::now() + PREVIEW_WARM_INTERVAL;
             }
             continue;
         }
         let result = tokio::select! { _ = stopped.changed() => break, result = sweep(&store, &stable) => result };
+        may_warm = result.is_ok();
         if let Err(error) = &result {
+            if error.code == "provider_rate_limited"
+                && let Some(seconds) = error.retry_after
+            {
+                store.previews().defer_provider(seconds).await;
+            }
             store.failed(error.code).await?;
         }
         if let Some(operation) = operation {

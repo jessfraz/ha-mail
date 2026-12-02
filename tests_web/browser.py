@@ -7,28 +7,126 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import sys
 import threading
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import NotRequired, TypedDict, Unpack
 from urllib.parse import urlsplit
 
-from playwright.sync_api import Browser, Page, Route, expect, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    BrowserContext,
+    CDPSession,
+    Frame,
+    Page,
+    Route,
+    ViewportSize,
+    expect,
+    sync_playwright,
+)
 
 
 @contextmanager
 def test_browser() -> Generator[Browser]:
     """Use existing Chrome for local checks and the runner's Chrome in CI."""
-    with sync_playwright() as playwright:
-        if endpoint := os.environ.get("MAIL_CHROME_CDP"):
-            # Disconnect on exit. Each caller releases its own pages/contexts.
-            yield playwright.chromium.connect_over_cdp(endpoint)
-        else:
-            with playwright.chromium.launch(channel="chrome") as browser:
-                yield browser
+    endpoint = os.environ.get("MAIL_CHROME_CDP")
+    if endpoint:
+        # Hidden pages appear as Chrome targets of type "other".
+        os.environ["PW_CHROMIUM_ATTACH_TO_OTHER"] = "1"
+    try:
+        with sync_playwright() as playwright:
+            if endpoint:
+                yield playwright.chromium.connect_over_cdp(endpoint, no_defaults=True)
+            else:
+                with playwright.chromium.launch(channel="chrome") as browser:
+                    yield browser
+    finally:
+        if endpoint:
+            os.environ.pop("PW_CHROMIUM_ATTACH_TO_OTHER", None)
+
+
+class ContextOptions(TypedDict):
+    viewport: NotRequired[ViewportSize]
+    is_mobile: NotRequired[bool]
+    has_touch: NotRequired[bool]
+    timezone_id: NotRequired[str]
+    locale: NotRequired[str]
+
+
+_context_ids: dict[BrowserContext, tuple[CDPSession, str]] = {}
+_hidden_targets: dict[BrowserContext, list[str]] = {}
+
+
+@contextmanager
+def test_context(
+    browser: Browser, **options: Unpack[ContextOptions]
+) -> Generator[BrowserContext]:
+    if not os.environ.get("MAIL_CHROME_CDP"):
+        with browser.new_context(**options) as context:
+            yield context
+        return
+
+    control = browser.new_browser_cdp_session()
+    targets: list[str] = []
+    try:
+        previous = set(control.send("Target.getBrowserContexts")["browserContextIds"])
+        with browser.new_context(**options) as context:
+            current = set(
+                control.send("Target.getBrowserContexts")["browserContextIds"]
+            )
+            created = current - previous
+            assert len(created) == 1
+            _context_ids[context] = (control, created.pop())
+            _hidden_targets[context] = targets
+            try:
+                yield context
+            finally:
+                _context_ids.pop(context)
+                _hidden_targets.pop(context)
+    finally:
+        try:
+            live_targets = {
+                info["targetId"]
+                for info in control.send("Target.getTargets")["targetInfos"]
+            }
+            for target in set(targets) & live_targets:
+                control.send("Target.closeTarget", {"targetId": target})
+            for _ in range(50):
+                live_targets = {
+                    info["targetId"]
+                    for info in control.send("Target.getTargets")["targetInfos"]
+                }
+                if not set(targets) & live_targets:
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("A task-owned Chrome target remained open")
+        finally:
+            control.detach()
+
+
+def new_page(context: BrowserContext) -> Page:
+    if not os.environ.get("MAIL_CHROME_CDP"):
+        return context.new_page()
+    control, context_id = _context_ids[context]
+    with context.expect_page() as opened:
+        result = control.send(
+            "Target.createTarget",
+            {
+                "url": "about:blank",
+                "browserContextId": context_id,
+                "hidden": True,
+                "background": True,
+            },
+        )
+        _hidden_targets[context].append(result["targetId"])
+    return opened.value
 
 
 def card_hover(page: Page) -> None:
@@ -41,8 +139,47 @@ def card_hover(page: Page) -> None:
     page.mouse.move(0, 0)
 
 
+def original_pdf() -> bytes:
+    """A real three-page vector PDF, with separately identifiable pages."""
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R] /Count 3 >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    for number, note in enumerate(("First page", "Second page", "Third page")):
+        stream = (
+            "0.12 0.25 0.38 rg 38 410 284 5 re f "
+            f"BT /F1 24 Tf 38 440 Td ({note}) Tj ET "
+            "BT /F1 12 Tf 38 385 Td (Synthetic mail document) Tj ET"
+        ).encode()
+        page = (
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 510] "
+            "/Resources << /Font << /F1 3 0 R >> >> "
+            f"/Contents {5 + number * 2} 0 R >>"
+        )
+        objects.append(page.encode())
+        objects.append(
+            f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream"
+        )
+    data = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for index, item in enumerate(objects, start=1):
+        offsets.append(len(data))
+        data.extend(f"{index} 0 obj\n".encode() + item + b"\nendobj\n")
+    xref = len(data)
+    data.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode())
+    for offset in offsets[1:]:
+        data.extend(f"{offset:010} 00000 n \n".encode())
+    trailer = (
+        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    )
+    data.extend(trailer.encode())
+    return bytes(data)
+
+
 def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     preview_reads: list[str] = []
+    page.clock.set_fixed_time(datetime(2026, 12, 1, tzinfo=UTC))
     tiny_png = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMo75gJAAMSAZmECXFRAAAAAElFTkSuQmCC"
     )
@@ -64,14 +201,89 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     expect(scan).to_have_js_property("naturalWidth", 1)
     expect(page.locator(".item-content img")).to_have_count(0)
     card_hover(page)
+    storage = page.locator(".mail-card time.storage-tag")
+    path = (
+        Path(capture) if (capture := os.environ.get("MAIL_DOC_CAPTURE_DIR")) else None
+    )
+    name = "native" if native else "ingress"
+    if path:
+        path.mkdir(parents=True, exist_ok=True)
+        page.locator(".mail-card").screenshot(path=path / f"{name}-storage-tag.png")
     envelopes: list[Route] = []
+    originals: list[Route] = []
+    scan_route = "**/v1/instances/*/items/mail-a/revisions/1/pdf"
+    page.route(scan_route, lambda route: originals.append(route))
     page.route(
         "**/v1/instances/*/items/mail-a/envelope", lambda route: envelopes.append(route)
     )
-    with page.expect_request("**/v1/instances/*/items/mail-a/envelope"):
+    with page.expect_request(scan_route, timeout=5000):
         page.get_by_role("button", name="Example Sender", exact=True).click()
     expect(page.get_by_role("dialog")).to_be_visible()
+    expect(page).to_have_url(re.compile(r"#/item/[a-f0-9-]+/mail-a$"))
+    bookmark = page.url
     expect(page.get_by_role("dialog")).to_contain_text("<img src=x onerror=alert(1)>")
+    expect(storage).to_contain_text("Storage until")
+    expect(storage).to_have_attribute("datetime", "2026-12-31T12:00:00Z")
+    expect(storage).to_have_attribute("aria-label", re.compile("Storage until.*Dec"))
+    expect(page.locator(".scan-document")).to_have_attribute("aria-busy", "true")
+    expect(page.locator(".detail-thumbnail")).to_have_js_property("naturalWidth", 1)
+    assert not envelopes
+
+    originals[0].fulfill(status=503, body="unavailable")
+    expect(
+        page.get_by_text("The original scan could not load.", exact=True)
+    ).to_be_visible()
+    with page.expect_request(scan_route):
+        page.get_by_role("button", name="Retry scan", exact=True).click()
+    pdf = original_pdf()
+    with page.expect_download() as downloaded:
+        page.get_by_role("button", name="Download scan PDF", exact=True).click()
+        originals[1].fulfill(content_type="application/pdf", body=pdf)
+    assert downloaded.value.suggested_filename == "mail-scan.pdf"
+    assert downloaded.value.path().read_bytes() == pdf
+    frame = page.locator('iframe[title="Original mail scan PDF"]')
+    expect(frame).to_be_visible()
+    expect(frame).to_have_attribute("src", re.compile("^blob:"))
+    expect(page.locator(".detail-thumbnail")).to_have_count(0)
+    blob_url = frame.get_attribute("src")
+    assert blob_url is not None
+
+    def is_native_viewer(target: Frame) -> bool:
+        return (
+            target.url.startswith("chrome-extension:")
+            and target.parent_frame is not None
+            and target.parent_frame.url == blob_url
+        )
+
+    viewer = next((target for target in page.frames if is_native_viewer(target)), None)
+    if viewer is None:
+        viewer = page.wait_for_event(
+            "framenavigated", predicate=is_native_viewer, timeout=5000
+        )
+    page_number = viewer.get_by_role("textbox", name="Page number", exact=True)
+    expect(page_number).to_have_value("1")
+    third = viewer.get_by_role("tab", name="Thumbnail for page 3", exact=True)
+    expect(third).to_be_attached()
+    if path:
+        page.get_by_role("dialog").screenshot(path=path / f"{name}-original-scan.png")
+    page_number.fill("3")
+    page_number.press("Enter")
+    expect(third).to_have_attribute("aria-selected", "true")
+    if path:
+        dialog = page.get_by_role("dialog")
+        dialog.screenshot(path=path / f"{name}-scan-page-3.png")
+        if not native:
+            viewport = page.viewport_size
+            assert viewport is not None
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert dialog.evaluate("node => node.scrollWidth <= node.clientWidth + 2")
+            dialog.screenshot(path=path / "phone-original-scan.png")
+            page.set_viewport_size(viewport)
+
+    assert len(originals) == 2
+    assert len(preview_reads) == 1
+    with page.expect_request("**/v1/instances/*/items/mail-a/envelope"):
+        page.get_by_text("Envelope scan", exact=True).click()
     image = page.get_by_role("img", name="Envelope scan", exact=True)
     expect(page.locator(".envelope")).to_have_attribute("aria-busy", "true")
     box = page.locator(".envelope").bounding_box()
@@ -80,27 +292,68 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     envelopes[0].fulfill(content_type="image/png", body=tiny_png)
     expect(image).to_have_js_property("naturalWidth", 1)
     page.unroute("**/v1/instances/*/items/mail-a/envelope")
-    page.get_by_role("button", name="Download scan PDF", exact=True).click()
-    expect(page.locator("#detail-error")).to_be_visible()
-    expect(page.get_by_role("dialog")).to_be_visible()
     page.route(
-        "**/v1/instances/*/items/mail-a/ocr",
+        "**/v1/instances/*/items/mail-a/revisions/1/ocr",
         lambda route: route.fulfill(json={"pages": ["Fictional OCR text"]}),
     )
     page.get_by_role("button", name="Read OCR text", exact=True).click()
     expect(page.get_by_role("heading", name="OCR text", exact=True)).to_be_focused()
     expect(page.get_by_role("dialog")).to_contain_text("Fictional OCR text")
-    page.unroute("**/v1/instances/*/items/mail-a/ocr")
+    page.unroute("**/v1/instances/*/items/mail-a/revisions/1/ocr")
+    page.unroute(scan_route)
     page.keyboard.press("Escape")
     expect(page.get_by_role("dialog")).not_to_be_visible()
     expect(
         page.get_by_role("button", name="Example Sender", exact=True)
     ).to_be_focused()
+    expect(frame).to_have_count(0)
+    if native:
+        with page.expect_request(scan_route):
+            page.route(scan_route, lambda route: originals.append(route))
+            page.get_by_role("button", name="Example Sender", exact=True).click()
+        with page.expect_event(
+            "requestfailed",
+            predicate=lambda request: request.url.endswith("/revisions/1/pdf"),
+        ):
+            page.go_back()
+        expect(page.get_by_role("dialog")).not_to_be_visible()
+        page.unroute(scan_route)
+
+        def malformed_deadline(route: Route) -> None:
+            response = route.fetch()
+            body = response.json()
+            body["items"][0]["clear_at"] = "invalid-date"
+            body["items"][0]["received_at"] = "invalid-date"
+            route.fulfill(response=response, json=body)
+
+        page.route("**/v1/inbox?**", malformed_deadline)
+        page.get_by_role("button", name="Search", exact=True).click()
+        expect(storage).to_have_count(0)
+        expect(page.locator(".mail-card .date")).to_contain_text("First seen")
+        page.unroute("**/v1/inbox?**", malformed_deadline)
+        page.get_by_role("button", name="Search", exact=True).click()
+        expect(storage).to_contain_text("Storage until")
+        for date, label in [
+            (datetime(2026, 12, 30, tzinfo=UTC), "Storage ends soon Dec 31"),
+            (datetime(2027, 1, 1, tzinfo=UTC), "Past storage date Dec 31"),
+        ]:
+            page.clock.set_fixed_time(date)
+            page.get_by_role("button", name="Search", exact=True).click()
+            expect(storage).to_have_text(label)
+    else:
+        # Reopen a direct bookmark with no previous in-app detail history.
+        page.goto(bookmark)
+        page.reload()
+        expect(page.get_by_role("dialog", name="Example Sender")).to_be_visible()
+        page.get_by_role("button", name="Close mail details", exact=True).click()
+        expect(page.get_by_role("dialog")).not_to_be_visible()
     page.locator(".wordmark").click()
     expect(page.get_by_role("heading", name="Mail & scans", exact=True)).to_be_visible()
     expect(page.locator("#login")).not_to_be_visible()
     heading = page.get_by_role("heading", name="Mail & scans", exact=True)
     before_refresh = heading.bounding_box()
+    expect(scan).to_have_js_property("naturalWidth", 1)
+    before_preview_reads = len(preview_reads)
     pending: list[Route] = []
     page.route("**/v1/inbox?**", lambda route: pending.append(route))
     page.get_by_role("button", name="Search", exact=True).click()
@@ -112,7 +365,7 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     pending[0].continue_()
     expect(page.locator("#items")).to_have_attribute("aria-busy", "false")
     page.unroute("**/v1/inbox?**")
-    assert len(preview_reads) == 1
+    assert len(preview_reads) == before_preview_reads
     page.get_by_label("Sender or summary", exact=True).fill("not-present")
     page.get_by_role("button", name="Search", exact=True).click()
     expect(page.locator(".mail-card")).to_have_count(0)
@@ -122,7 +375,15 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     page.get_by_label("Sender or summary", exact=True).fill("")
     page.get_by_role("button", name="Search", exact=True).click()
     expect(page.locator(".mail-card")).to_have_count(1)
-    page.get_by_role("button", name="Settings", exact=True).click()
+    page.get_by_role("link", name="Settings", exact=True).click()
+    expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
+    expect(page).to_have_url(re.compile(r"#/settings$"))
+    expect(page.get_by_role("link", name="Settings", exact=True)).to_have_attribute(
+        "aria-current", "page"
+    )
+    page.go_back()
+    expect(page.get_by_role("heading", name="Mail & scans", exact=True)).to_be_visible()
+    page.go_forward()
     expect(page.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
     expect(page.locator("#binding")).to_have_text(
         "Example Street, Example mailbox, Example City, EX, 00000"
@@ -159,7 +420,7 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     expect(page.get_by_role("button", name="Sync now", exact=True)).to_be_enabled()
     page.unroute("**/v1/sync")
     page.unroute(f"**/v1/operations/{operation_id}")
-    page.get_by_role("button", name="Mail", exact=True).click()
+    page.get_by_role("link", name="Mail", exact=True).click()
     page.emulate_media(color_scheme="dark")
     expect(page.get_by_role("heading", name="Mail & scans", exact=True)).to_be_visible()
     page.set_viewport_size({"width": 375, "height": 812})
@@ -184,8 +445,8 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
 
 def automatic_sync(origin: str) -> None:
     """Observe real worker ingestion, then a later durable native-store update."""
-    with test_browser() as browser:
-        page = browser.new_page()
+    with test_browser() as browser, test_context(browser) as context:
+        page = new_page(context)
         try:
             page.clock.install()
             posts = []
@@ -216,7 +477,7 @@ def automatic_sync(origin: str) -> None:
             with page.expect_request("**/v1/summary", timeout=5000):
                 page.clock.fast_forward(31000)
             page.get_by_role("button", name="Use this mailbox", exact=True).click()
-            page.get_by_role("button", name="Mail", exact=True).click()
+            page.get_by_role("link", name="Mail", exact=True).click()
             # No Sync now or Refresh gesture: the worker and read-only UI do both jobs.
             expect(page.locator(".mail-card")).to_have_count(50, timeout=12000)
             expect(page.locator("#mail-sync-status")).to_contain_text("Up to date")
@@ -316,8 +577,8 @@ def automatic_sync(origin: str) -> None:
 
 def onboarding_discovery(origin: str, scenario: str) -> None:
     """Use real unbound native state and a controlled provider lookup boundary."""
-    with test_browser() as browser:
-        page = browser.new_page()
+    with test_browser() as browser, test_context(browser) as context:
+        page = new_page(context)
         try:
             page.clock.install()
             lookups: list[Route] = []
@@ -457,15 +718,15 @@ def visual_device(
     height: int,
     touch: bool,
 ) -> None:
-    context = browser.new_context(
+    with test_context(
+        browser,
         viewport={"width": width, "height": height},
         is_mobile=touch,
         has_touch=touch,
         locale="en-US",
         timezone_id="UTC",
-    )
-    try:
-        page = context.new_page()
+    ) as context:
+        page = new_page(context)
         page.clock.install(time=now)
         status = {
             "last_success_at": int(now.timestamp()),
@@ -561,22 +822,22 @@ def visual_device(
                 )
             capture(name)
             page.get_by_role("button", name="Close mail details", exact=True).click()
-        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("link", name="Settings", exact=True).click()
         capture("settings")
         page.get_by_role("button", name="Sync now", exact=True).click()
         expect(page.locator("#sync-status")).to_contain_text("Sync queued")
         expect(page.locator("#notice")).to_be_empty()
         capture("queued")
-        page.get_by_role("button", name="Mail", exact=True).click()
+        page.get_by_role("link", name="Mail", exact=True).click()
         capture("mail-queued")
-        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("link", name="Settings", exact=True).click()
         operation["state"] = "running"
         page.clock.fast_forward(2100)
         expect(page.locator("#sync-status")).to_contain_text("Syncing")
         capture("syncing")
-        page.get_by_role("button", name="Mail", exact=True).click()
+        page.get_by_role("link", name="Mail", exact=True).click()
         capture("mail-syncing")
-        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("link", name="Settings", exact=True).click()
         operation["state"] = "completed"
         status["last_success_at"] = int(now.timestamp()) + 60
         page.clock.fast_forward(61000)
@@ -588,15 +849,15 @@ def visual_device(
         page.get_by_role("button", name="Refresh", exact=True).click()
         expect(page.locator("#sync-status")).to_contain_text("Sync needs attention")
         capture("failure")
-        page.get_by_role("button", name="Mail", exact=True).click()
+        page.get_by_role("link", name="Mail", exact=True).click()
         capture("mail-failure")
-        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("link", name="Settings", exact=True).click()
         status.update(
             last_success_at=None, initial_sync_complete=False, error_code=None
         )
         first = True
         page.get_by_role("button", name="Refresh", exact=True).click()
-        page.get_by_role("button", name="Mail", exact=True).click()
+        page.get_by_role("link", name="Mail", exact=True).click()
         expect(
             page.get_by_role("heading", name="Getting your mail", exact=True)
         ).to_be_visible()
@@ -611,10 +872,8 @@ def visual_device(
         expect(page.get_by_role("dialog")).to_be_visible()
         capture("past-storage-dark")
         page.get_by_role("button", name="Close mail details", exact=True).click()
-        page.get_by_role("button", name="Settings", exact=True).click()
+        page.get_by_role("link", name="Settings", exact=True).click()
         capture("settings-dark")
-    finally:
-        context.close()
 
 
 def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> None:
@@ -626,10 +885,10 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
         ("tablet-landscape", 1180, 820),
         ("desktop", 1440, 900),
     ]:
-        with browser.new_context(
-            viewport={"width": width, "height": height}
+        with test_context(
+            browser, viewport={"width": width, "height": height}
         ) as context:
-            page = context.new_page()
+            page = new_page(context)
             page.goto(ingress)
             expect(page.locator(".mail-card")).to_have_count(1)
             item = page.get_by_role("button", name="Example Sender", exact=True)
@@ -702,6 +961,36 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
                 )
 
 
+def exercise_sidebar(page: Page, origin: str) -> None:
+    """Use the native app inside a same-origin HA sidebar host."""
+    page.route(
+        "**/v1/instances/*/items/mail-a/revisions/1/pdf",
+        lambda route: route.fulfill(
+            content_type="application/pdf", body=original_pdf()
+        ),
+    )
+    page.goto(origin)
+    app = page.frame_locator("iframe")
+    card = app.get_by_role("button", name="Example Sender", exact=True)
+    card.click()
+    detail = app.get_by_role("dialog", name="Example Sender", exact=True)
+    expect(detail).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/0123abcd_mail/item/[a-f0-9-]+/mail-a$"))
+    page.reload()
+    expect(detail).to_be_visible()
+    expect(
+        detail.get_by_role("heading", name="Original scan", exact=True)
+    ).to_be_visible()
+    page.go_back()
+    expect(page).to_have_url(origin)
+    expect(detail).not_to_be_visible()
+    settings = app.get_by_role("link", name="Settings", exact=True)
+    settings.click()
+    expect(page).to_have_url(origin + "/settings")
+    page.reload()
+    expect(app.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
+
+
 def main() -> None:
     if sys.argv[1] == "--onboarding":
         onboarding_discovery(sys.argv[2], sys.argv[3])
@@ -714,9 +1003,38 @@ def main() -> None:
     hostname = upstream.hostname
     assert hostname is not None
     prefix = "/api/hassio_ingress/fixture"
+    sidebar = "/0123abcd_mail"
+    # Same-origin host for Home Assistant's app-panel messaging contract.
+    host = (
+        f'<iframe title="Mail" src="{prefix}/"></iframe>'
+        "<script>"
+        "const frame = document.querySelector('iframe');"
+        f"const prefix = '{sidebar}';"
+        "const properties = () => frame.contentWindow.postMessage({"
+        "type: 'home-assistant/properties', route: {prefix, "
+        "path: location.pathname.slice(prefix.length)}}, location.origin);"
+        "addEventListener('message', event => {"
+        "if (event.source !== frame.contentWindow || "
+        "event.origin !== location.origin) return;"
+        "const {type,path,options} = event.data;"
+        "if (type === 'home-assistant/subscribe-properties') properties();"
+        "if (type === 'home-assistant/navigate' && path.startsWith(prefix + '/')) {"
+        "const method = options.replace ? 'replaceState' : 'pushState';"
+        "history[method](options.data, '', path);"
+        "properties();}});"
+        "addEventListener('popstate', properties);"
+        "</script>"
+    ).encode()
 
     class Proxy(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if self.path == sidebar or self.path.startswith(sidebar + "/"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(host)))
+                self.end_headers()
+                self.wfile.write(host)
+                return
             if not self.path.startswith(prefix + "/"):
                 self.send_error(404)
                 return
@@ -758,9 +1076,12 @@ def main() -> None:
             capture = os.environ.get("MAIL_UI_CAPTURE_DIR")
             if capture:
                 visual_review(browser, native, Path(capture))
-            with browser.new_context() as context:
-                exercise(context.new_page(), native, native=True, version=version)
-                exercise(context.new_page(), ingress_url, native=False, version=version)
+            with test_context(browser, locale="en-US", timezone_id="UTC") as context:
+                exercise(new_page(context), native, native=True, version=version)
+                exercise(new_page(context), ingress_url, native=False, version=version)
+                exercise_sidebar(
+                    new_page(context), f"http://127.0.0.1:{proxy.server_port}{sidebar}"
+                )
             review_navigation(browser, ingress_url, Path(capture) if capture else None)
     finally:
         proxy.shutdown()

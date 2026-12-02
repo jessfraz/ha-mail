@@ -1,5 +1,5 @@
 name: Mail
-version: "0.1.11"
+version: "0.1.12"
 slug: mail
 description: Physical mail, envelope images, scans, and storage deadlines
 url: https://github.com/jessfraz/ha-mail
@@ -8,6 +8,7 @@ image: ghcr.io/jessfraz/ha-mail
 startup: application
 boot: auto
 backup: cold
+backup_exclude: [mail.sqlite3.previews, "mail.sqlite3.previews/*"]
 init: false
 ingress: true
 ingress_port: 8099
