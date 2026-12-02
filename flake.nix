@@ -71,6 +71,7 @@
         # The fixture servers bind only to loopback during the check phase.
         __darwinAllowLocalNetworking = true;
         nativeBuildInputs = [pkgs.pkg-config];
+        buildInputs = [pkgs.aws-lc pkgs.sqlite];
         meta = {
           description = "Native JSON client for the Mail API";
           license = pkgs.lib.licenses.mit;
