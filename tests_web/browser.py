@@ -876,6 +876,21 @@ def visual_device(
         capture("settings-dark")
 
 
+def connected_reviews(route: Route) -> None:
+    response = route.fetch()
+    body = response.json()
+    body["utility_review"] = True
+    for row in body["items"]:
+        row.update(
+            property_review="suggested",
+            sender="Example County Office",
+            summary="Supplemental tax bill enclosed.",
+            has_envelope=False,
+            clear_at=None,
+        )
+    route.fulfill(response=response, json=body)
+
+
 def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> None:
     """Click the real Mail action at each viewport, then verify the private locator."""
     for name, width, height in [
@@ -898,21 +913,7 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
             page.get_by_role("button", name="Close mail details", exact=True).click()
 
             # The coordinator's short-lived presence enables the optional panel.
-            def connected(route: Route) -> None:
-                response = route.fetch()
-                body = response.json()
-                body["utility_review"] = True
-                for row in body["items"]:
-                    row.update(
-                        property_review="suggested",
-                        sender="Example County Office",
-                        summary="Supplemental tax bill enclosed.",
-                        has_envelope=False,
-                        clear_at=None,
-                    )
-                route.fulfill(response=response, json=body)
-
-            page.route("**/v1/inbox?**", connected)
+            page.route("**/v1/inbox?**", connected_reviews)
             # Card open must not wait on a second metadata round trip.
             page.route("**/v1/instances/*/items/mail-a", lambda route: route.abort())
             page.get_by_role("button", name="Refresh", exact=True).click()
@@ -991,6 +992,63 @@ def exercise_sidebar(page: Page, origin: str) -> None:
     expect(app.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
 
 
+def review_from_sidebar(page: Page, origin: str) -> None:
+    page.route("**/v1/inbox?**", connected_reviews)
+    page.route(
+        "**/v1/instances/*/items/mail-a/revisions/1/pdf",
+        lambda route: route.fulfill(
+            content_type="application/pdf", body=original_pdf()
+        ),
+    )
+    page.goto(origin)
+    origin_root = urlsplit(origin)._replace(path="").geturl()
+    app = page.frame_locator('iframe[title="Mail"]')
+    app.get_by_role("button", name="Example County Office", exact=True).click()
+    detail = app.get_by_role("dialog", name="Example County Office", exact=True)
+    expect(detail).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/0123abcd_mail/item/[a-f0-9-]+/mail-a$"))
+    mail_bookmark = page.url
+    instance, item = urlsplit(mail_bookmark).path.rsplit("/", 2)[1:]
+    for label, path in (
+        ("Property", f"/2345abcd_property/mail-review/{instance}/{item}"),
+        ("Utilities", f"/3456abcd_utilities/paper-bills/scan/{instance}/{item}"),
+    ):
+        link = detail.get_by_role("link", name=f"Review in {label}", exact=True)
+        expect(link).to_have_attribute("href", path)
+        assert link.evaluate(
+            """link => new Promise(resolve => {
+                link.addEventListener('click', event => {
+                    resolve(!event.defaultPrevented);
+                    event.preventDefault();
+                }, { once: true });
+                link.dispatchEvent(new MouseEvent('click', {
+                    cancelable: true, bubbles: true, metaKey: true,
+                }));
+            })"""
+        )
+        time_origin = page.evaluate("performance.timeOrigin")
+        link.click()
+        expect(page).to_have_url(origin_root + path)
+        expect(
+            page.get_by_role("heading", name=f"{label} review", exact=True)
+        ).to_be_visible()
+        assert page.evaluate("performance.timeOrigin") == time_origin
+        page.go_back()
+        expect(page).to_have_url(mail_bookmark)
+        expect(detail).to_be_visible()
+
+    page.goto(origin + "?legacy=1")
+    app.get_by_role("button", name="Example County Office", exact=True).click()
+    legacy = f"/utilities-mail-review/{instance}/{item}"
+    link = detail.get_by_role("link", name="Review in Utilities", exact=True)
+    expect(link).to_have_attribute("href", legacy)
+    link.click()
+    expect(page).to_have_url(origin_root + legacy)
+    expect(
+        page.get_by_role("heading", name="Utilities review", exact=True)
+    ).to_be_visible()
+
+
 def main() -> None:
     if sys.argv[1] == "--onboarding":
         onboarding_discovery(sys.argv[2], sys.argv[3])
@@ -1006,29 +1064,69 @@ def main() -> None:
     sidebar = "/0123abcd_mail"
     # Same-origin host for Home Assistant's app-panel messaging contract.
     host = (
-        f'<iframe title="Mail" src="{prefix}/"></iframe>'
-        "<script>"
-        "const frame = document.querySelector('iframe');"
-        f"const prefix = '{sidebar}';"
-        "const properties = () => frame.contentWindow.postMessage({"
-        "type: 'home-assistant/properties', route: {prefix, "
-        "path: location.pathname.slice(prefix.length)}}, location.origin);"
-        "addEventListener('message', event => {"
-        "if (event.source !== frame.contentWindow || "
-        "event.origin !== location.origin) return;"
-        "const {type,path,options} = event.data;"
-        "if (type === 'home-assistant/subscribe-properties') properties();"
-        "if (type === 'home-assistant/navigate' && path.startsWith(prefix + '/')) {"
-        "const method = options.replace ? 'replaceState' : 'pushState';"
-        "history[method](options.data, '', path);"
-        "properties();}});"
-        "addEventListener('popstate', properties);"
-        "</script>"
+        f'<home-assistant><iframe title="Mail" src="{prefix}/"></iframe>'
+        "<h1 hidden></h1></home-assistant>"
+        f"<script>const prefix = '{sidebar}'; const ingress = '{prefix}/';"
+        """
+        const host = document.querySelector('home-assistant');
+        let frame = document.querySelector('iframe');
+        const heading = document.querySelector('h1');
+        const registry = ['2345abcd_property', '3456abcd_utilities'];
+        const legacy = new URLSearchParams(location.search).has('legacy');
+        host.hass = {
+            fetchWithAuth: fetch.bind(window),
+            panels: Object.fromEntries((legacy ? [] : registry).map(addon => [addon, {
+                url_path: addon, component_name: 'app', config: {addon},
+            }])),
+        };
+        const properties = () => frame?.contentWindow?.postMessage({
+            type: 'home-assistant/properties',
+            route: {prefix, path: location.pathname.slice(prefix.length)},
+        }, location.origin);
+        const reviewPanels = {
+            '2345abcd_property': 'Property', '3456abcd_utilities': 'Utilities',
+            'property-mail-review': 'Property', 'utilities-mail-review': 'Utilities',
+        };
+        const renderRoute = () => {
+            const review = reviewPanels[location.pathname.split('/')[1]];
+            heading.hidden = !review;
+            if (review) {
+                heading.textContent = review + ' review';
+                frame?.remove();
+                frame = null;
+                return;
+            }
+            if (!frame) {
+                frame = document.createElement('iframe');
+                frame.title = 'Mail';
+                frame.src = ingress;
+                host.prepend(frame);
+            }
+            properties();
+        };
+        addEventListener('message', event => {
+            if (event.source !== frame?.contentWindow) return;
+            if (event.origin !== location.origin) return;
+            const {type, path, options} = event.data;
+            if (type === 'home-assistant/subscribe-properties') properties();
+            if (type === 'home-assistant/navigate' && path.startsWith('/')) {
+                const method = options.replace ? 'replaceState' : 'pushState';
+                history[method](options.data, '', path);
+                renderRoute();
+            }
+        });
+        addEventListener('popstate', renderRoute);
+        renderRoute();
+        </script>
+        """
     ).encode()
 
     class Proxy(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            if self.path == sidebar or self.path.startswith(sidebar + "/"):
+            path = urlsplit(self.path).path
+            if path == sidebar or path.startswith(
+                (sidebar + "/", "/utilities-mail-review/")
+            ):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(host)))
@@ -1080,6 +1178,9 @@ def main() -> None:
                 exercise(new_page(context), native, native=True, version=version)
                 exercise(new_page(context), ingress_url, native=False, version=version)
                 exercise_sidebar(
+                    new_page(context), f"http://127.0.0.1:{proxy.server_port}{sidebar}"
+                )
+                review_from_sidebar(
                     new_page(context), f"http://127.0.0.1:{proxy.server_port}{sidebar}"
                 )
             review_navigation(browser, ingress_url, Path(capture) if capture else None)

@@ -36,16 +36,19 @@ Mail dashboard and select **Review in Property**. Mail suggests review when a
 Los Angeles County tax collector sends a scan summarized as a supplemental tax bill.
 Property checks the source against the bound parcel and previews any change.
 The link identifies one item in one mailbox and requires administrator access.
+Mail opens the registered app in the current Home Assistant tab. Browser Back
+returns to the scan. The original review panel is available without a registered
+app destination.
 A companion can call `custom_components.ha_mail.http.async_read_scan(hass, user,
 instance_id, item_id, revision)` with the authenticated Home Assistant user
 to re-read the ordered OCR pages. The call checks the selected revision and
 mailbox before and after the provider read. Consumers that retain source
 evidence should also compare a digest of the pages when reopening a scan.
 
-Completed scans load a small first-page image as their cards come into view.
-Mail renders the original locally and shares a bounded, ten-minute memory
-cache for the same mailbox, item, and revision. Original PDF downloads and
-OCR remain available in the item details.
+Completed scans show a small first-page image. Mail warms recent thumbnails in
+the background and keeps them locally for up to 30 days, subject to capacity.
+The original PDF and OCR remain available in the item details and are fetched
+when requested.
 
 ## Review a paper bill in Utilities
 

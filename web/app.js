@@ -1,5 +1,5 @@
 import { shell } from "./shell.js";
-import { createAppNavigation, createImageLoader, dismissOnBackdrop, isPlainNavigationClick, setButtonBusy, setNotice } from "./app-kit.js";
+import { createAppNavigation, createImageLoader, dismissOnBackdrop, homeAssistantReviewHost, isPlainNavigationClick, setButtonBusy, setNotice } from "./app-kit.js";
 
 const element = (id) => {
   const node = document.getElementById(id);
@@ -170,6 +170,25 @@ function text(tag, content, className) {
   const node = document.createElement(tag); node.textContent = content;
   if (className) node.className = className;
   return node;
+}
+const reviewDestinations = {
+  property: { label: "Property", path: "/mail-review", legacy: "/property-mail-review" },
+  utilities: { label: "Utilities", path: "/paper-bills/scan", legacy: "/utilities-mail-review" },
+};
+function reviewAction(app, instance, id) {
+  const destination = reviewDestinations[app];
+  const scan = `/${encodeURIComponent(instance)}/${encodeURIComponent(id)}`;
+  const host = homeAssistantReviewHost();
+  const canonical = host?.panelUrl(app, `${destination.path}${scan}`);
+  const href = canonical ?? `${destination.legacy}${scan}`;
+  const link = text("a", `Review in ${destination.label}`, "review-link");
+  link.href = href;
+  link.referrerPolicy = "no-referrer";
+  if (!canonical && window.parent !== window) link.target = "_parent";
+  if (host) link.addEventListener("click", (event) => {
+    if (isPlainNavigationClick(event) && host.navigate(href)) event.preventDefault();
+  });
+  return link;
 }
 function storageState(item) {
   if (!item.clear_at || item.shred_status === "completed") return null;
@@ -343,10 +362,7 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
   const review = inHomeAssistant && item.has_pdf && item.scan_status === "completed" && item.property_review;
   let reviewLink = null;
   if (review) {
-    reviewLink = text("a", "Review in Property", "review-link");
-    reviewLink.href = `/property-mail-review/${encodeURIComponent(instance)}/${encodeURIComponent(id)}`;
-    reviewLink.target = "_top";
-    reviewLink.referrerPolicy = "no-referrer";
+    reviewLink = reviewAction("property", instance, id);
     if (review === "suggested") {
       const hint = text("p", "Compare this possible supplemental tax bill with the parcel and installments in Property.", "review-hint");
       hint.id = "property-review-reason";
@@ -383,11 +399,7 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
   }
   if (reviewLink && review !== "suggested") actions.append(reviewLink);
   if (inHomeAssistant && utilityReview && item.has_pdf && item.scan_status === "completed") {
-    const link = text("a", "Review in Utilities", "review-link");
-    link.href = `/utilities-mail-review/${encodeURIComponent(instance)}/${encodeURIComponent(id)}`;
-    link.target = "_top";
-    link.referrerPolicy = "no-referrer";
-    actions.append(link);
+    actions.append(reviewAction("utilities", instance, id));
   }
   if (!element("detail").open) element("detail").showModal();
 }
