@@ -32,6 +32,7 @@ enum Checkpoint<'a> {
 pub struct Store {
     pool: SqlitePool,
     lock: std::sync::Arc<std::fs::File>,
+    previews: std::sync::Arc<crate::preview::Previews>,
 }
 
 impl Store {
@@ -84,6 +85,7 @@ impl Store {
             .busy_timeout(Duration::from_secs(5));
         let store = Self {
             lock: std::sync::Arc::new(lock),
+            previews: std::sync::Arc::new(crate::preview::Previews::open(path).await),
             pool: SqlitePoolOptions::new()
                 .max_connections(4)
                 .connect_with(options)
@@ -105,11 +107,15 @@ impl Store {
             .await?;
         Ok(store)
     }
+    pub(crate) fn previews(&self) -> &crate::preview::Previews {
+        &self.previews
+    }
     pub async fn close(&self) -> Result<(), Error> {
         sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
             .execute(&self.pool)
             .await?;
         self.pool.close().await;
+        self.previews.close().await;
         self.lock
             .unlock()
             .map_err(|_| Error::Invalid("cannot release database lock"))?;
@@ -620,13 +626,14 @@ mod tests {
                 .unwrap();
         }
         sqlx::query("ANALYZE").execute(store.pool()).await.unwrap();
-        for (filters, index) in [
+        for (filters, index, count) in [
             (
                 ListQuery {
                     page_token: Some("2500:example-02500".into()),
                     ..Default::default()
                 },
                 "items_page",
+                50,
             ),
             (
                 ListQuery {
@@ -635,6 +642,16 @@ mod tests {
                     ..Default::default()
                 },
                 "items_scan_page",
+                50,
+            ),
+            (
+                ListQuery {
+                    status: Some("completed".into()),
+                    limit: Some(16),
+                    ..Default::default()
+                },
+                "items_scan_page",
+                16,
             ),
         ] {
             let mut builder = list_query(&filters).unwrap();
@@ -652,7 +669,7 @@ mod tests {
             println!("{}: {details:?}", statement.as_str());
             assert!(details.iter().any(|detail| detail.contains(index)));
             assert!(!details.iter().any(|detail| detail.contains("TEMP B-TREE")));
-            assert_eq!(store.list(&filters).await.unwrap().items.len(), 50);
+            assert_eq!(store.list(&filters).await.unwrap().items.len(), count);
         }
         store.close().await.unwrap();
     }

@@ -4,6 +4,7 @@ use crate::{
         Binding, Environment, Event, InboxItem, InboxPage, ListQuery, MailItem, Ocr, Page, Summary,
         SyncOperation, SyncStatus,
     },
+    preview::{ScanError, ScanKey},
     stable::{Connection, DocumentKind, Location, ProviderError, Stable},
     store::Store,
 };
@@ -32,7 +33,6 @@ pub struct Context {
     integration: Option<[u8; 32]>,
     ingress_peer: Option<IpAddr>,
     installation: Arc<Installation>,
-    previews: Arc<crate::preview::Previews>,
 }
 impl Context {
     pub fn new(store: Store, stable: Stable, environment: Environment, owner: &str) -> Self {
@@ -44,7 +44,6 @@ impl Context {
             integration: None,
             ingress_peer: None,
             installation: Arc::new(Installation::default()),
-            previews: Arc::default(),
         }
     }
     pub fn with_integration(mut self, token: &str) -> Self {
@@ -370,54 +369,46 @@ async fn item_document(
     document_response(document.bytes, document.content_type)
 }
 
-async fn current_scan(
-    context: &Context,
-    path: &RevisionPath,
-) -> Result<(Binding, MailItem), HttpError> {
-    let binding = checked_binding(context, Some(path.instance)).await?;
-    let item = context.store.item(&path.id).await?;
-    if item.revision != path.revision || item.scan_status != "completed" || !item.has_pdf {
-        return Err(fail(Status::CONFLICT, "scan_changed"));
+impl From<ScanError> for HttpError {
+    fn from(error: ScanError) -> Self {
+        match error {
+            ScanError::Unbound => fail(Status::CONFLICT, "location_required"),
+            ScanError::WrongMailbox => fail(Status::NOT_FOUND, "mailbox_not_found"),
+            ScanError::Missing => crate::error::Error::NotFound.into(),
+            ScanError::Changed => fail(Status::CONFLICT, "scan_changed"),
+            ScanError::Invalid => crate::error::Error::Invalid("invalid item ID").into(),
+            ScanError::Storage => HttpError::for_internal_error("mail storage unavailable".into()),
+            ScanError::Provider(error) => provider(error),
+            ScanError::Unavailable => HttpError::for_unavail(None, "preview_unavailable".into()),
+        }
     }
-    Ok((binding, item))
 }
 
-async fn observed_scan(
-    context: &Context,
-    path: &RevisionPath,
-) -> Result<crate::stable::ProviderItem, HttpError> {
-    let (binding, expected) = current_scan(context, path).await?;
-    let provider_item = context
-        .stable
-        .item(&path.id, &binding.location_id)
-        .await
-        .map_err(provider)?;
-    let mut snapshot = provider_item
-        .snapshot(expected.observed_at)
-        .map_err(provider)?;
-    snapshot.first_seen_at = expected.first_seen_at;
-    snapshot.revision = expected.revision;
-    if snapshot != expected {
-        return Err(fail(Status::CONFLICT, "scan_changed"));
+impl From<&RevisionPath> for ScanKey {
+    fn from(path: &RevisionPath) -> Self {
+        Self {
+            instance: path.instance,
+            item: path.id.clone(),
+            revision: path.revision,
+        }
     }
-    Ok(provider_item)
 }
 
-async fn revision_pdf(context: &Context, path: &RevisionPath) -> Result<Response<Body>, HttpError> {
-    let item = observed_scan(context, path).await?;
+async fn revision_pdf(context: &Context, key: ScanKey) -> Result<Response<Body>, HttpError> {
+    let item = key.observed(&context.store, &context.stable).await?;
     let document = context
         .stable
         .document(&item, DocumentKind::Pdf)
         .await
         .map_err(provider)?;
-    current_scan(context, path).await?;
+    key.current(&context.store).await?;
     document_response(document.bytes, document.content_type)
 }
 
-async fn revision_ocr(context: &Context, path: &RevisionPath) -> Result<Private<Ocr>, HttpError> {
-    let item = observed_scan(context, path).await?;
+async fn revision_ocr(context: &Context, key: ScanKey) -> Result<Private<Ocr>, HttpError> {
+    let item = key.observed(&context.store, &context.stable).await?;
     let pages = context.stable.ocr(&item).await.map_err(provider)?;
-    current_scan(context, path).await?;
+    key.current(&context.store).await?;
     Ok(private(pages))
 }
 
@@ -427,7 +418,7 @@ async fn scan_original(
     path: Path<RevisionPath>,
 ) -> Result<Response<Body>, HttpError> {
     administrator(&request)?;
-    revision_pdf(request.context(), &path.into_inner()).await
+    revision_pdf(request.context(), (&path.into_inner()).into()).await
 }
 
 #[endpoint {method=GET,path="/v1/instances/{instance}/items/{id}/revisions/{revision}/ocr",tags=["documents"]}]
@@ -436,7 +427,7 @@ async fn scan_ocr(
     path: Path<RevisionPath>,
 ) -> Result<Private<Ocr>, HttpError> {
     administrator(&request)?;
-    revision_ocr(request.context(), &path.into_inner()).await
+    revision_ocr(request.context(), (&path.into_inner()).into()).await
 }
 
 #[endpoint {method=GET,path="/v1/instances/{instance}/items/{id}/revisions/{revision}/preview",tags=["documents"]}]
@@ -445,28 +436,18 @@ async fn scan_preview(
     path: Path<RevisionPath>,
 ) -> Result<Response<Body>, HttpError> {
     administrator(&request)?;
-    let path = path.into_inner();
+    let key = (&path.into_inner()).into();
     let context = request.context();
-    current_scan(context, &path).await?;
-    let key = crate::preview::ScanKey {
-        instance: path.instance,
-        item: path.id.clone(),
-        revision: path.revision,
-    };
     let page = context
-        .previews
-        .get(key, || async {
-            let item = observed_scan(context, &path).await?;
-            let document = context
-                .stable
-                .document(&item, DocumentKind::Pdf)
-                .await
-                .map_err(provider)?;
-            Ok(document.bytes)
-        })
-        .await?;
-    current_scan(context, &path).await?;
-    document_response(page, "image/jpeg")
+        .store
+        .previews()
+        .page(&context.store, &context.stable, &key)
+        .await
+        .map_err(|error| match error {
+            ScanError::Provider(_) => ScanError::Unavailable,
+            other => other,
+        })?;
+    document_response((*page).clone(), "image/jpeg")
 }
 
 #[endpoint {method=GET,path="/v1/items/{id}/pdf",tags=["documents"]}]
@@ -718,7 +699,7 @@ async fn utility_pdf(
     let path = path.into_inner();
     let context = request.context();
     queued_scan(context, &path).await?;
-    let original = revision_pdf(context, &path).await?;
+    let original = revision_pdf(context, (&path).into()).await?;
     queued_scan(context, &path).await?;
     Ok(original)
 }
@@ -732,7 +713,7 @@ async fn utility_ocr(
     let path = path.into_inner();
     let context = request.context();
     queued_scan(context, &path).await?;
-    let pages = revision_ocr(context, &path).await?;
+    let pages = revision_ocr(context, (&path).into()).await?;
     queued_scan(context, &path).await?;
     Ok(pages)
 }
@@ -745,7 +726,9 @@ async fn utility_finish(
 ) -> Result<HttpResponseUpdatedNoContent, HttpError> {
     integration(&request)?;
     let path = path.into_inner();
-    current_scan(request.context(), &path).await?;
+    ScanKey::from(&path)
+        .current(&request.context().store)
+        .await?;
     request
         .context()
         .store
@@ -785,7 +768,7 @@ fn static_response(
     content: String,
     content_type: &'static str,
 ) -> Result<Response<Body>, HttpError> {
-    Response::builder().header("content-type",content_type).header("cache-control","no-store").header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'").header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").body(Body::from(content)).map_err(|_|HttpError::for_internal_error("response unavailable".into()))
+    Response::builder().header("content-type",content_type).header("cache-control","no-store").header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; frame-src blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'").header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").body(Body::from(content)).map_err(|_|HttpError::for_internal_error("response unavailable".into()))
 }
 #[endpoint {method=GET,path="/",tags=["web"]}]
 async fn index(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {

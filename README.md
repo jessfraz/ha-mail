@@ -94,7 +94,15 @@ Rust owns storage and API types. API docs are served at `/openapi.json`.
 
 ## Backups
 
-The app uses cold native HA backups. Preserve the complete private data
-directory, including `credentials.json` and `mail.sqlite3`. A restored database
-retains its location binding, records, and sync checkpoints. Stable is still
-the authority for physical handling and provider state.
+The app uses cold native HA backups. Preserve `credentials.json` and
+`mail.sqlite3`. A restored database retains its location binding, records, and
+sync checkpoints. Stable is still the authority for physical handling and
+provider state.
+
+First-page thumbnails stay in a private, disposable cache next to the
+database. Home Assistant backs up neither the thumbnails nor the cache
+directory. Disk entries expire after 30 days and are capped at 512 files and
+64 MiB. Up to 32 entries also stay in memory for ten minutes. The app prunes
+expired files on startup and while it runs. After a
+successful sync, it generates thumbnails for recent completed scans one at a
+time when the worker is idle. Original PDFs and OCR never enter this cache.

@@ -1,5 +1,5 @@
 import { shell } from "./shell.js";
-import { createImageLoader, dismissOnBackdrop, setButtonBusy, setNotice } from "./app-kit.js";
+import { createAppNavigation, createImageLoader, dismissOnBackdrop, isPlainNavigationClick, setButtonBusy, setNotice } from "./app-kit.js";
 
 const element = (id) => {
   const node = document.getElementById(id);
@@ -40,7 +40,17 @@ let utilityReview = false;
 const objectUrls = new Set();
 const base = new URL(document.baseURI);
 const inHomeAssistant = base.pathname.startsWith("/api/hassio_ingress/");
-const formatDate = (value) => value ? new Date(value).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "Not available";
+const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+function parseDate(value) {
+  if (value == null || value === "") return null;
+  const date = new Date(value).getTime();
+  return Number.isFinite(date) ? date : null;
+}
+function formatDate(value) {
+  const date = parseDate(value);
+  return date === null ? "Not available" : dateTime.format(date);
+}
 const scanLabel = (status) => ({ none: "Not requested", processing: "Scanning", completed: "Scan ready" })[status] || "Status unavailable";
 const plural = (count, singular, multiple = `${singular}s`) => `${count} ${count === 1 ? singular : multiple}`;
 const syncProblem = (code) => ({
@@ -92,12 +102,70 @@ async function action(task, target = "error") {
     if (error.name !== "AbortError") showError(error.message || "The request could not be completed.", target);
   }
 }
-function setView(settings) {
+const inboxRoute = { view: "mail" };
+const settingsRoute = { view: "settings" };
+const itemRoutePattern = /^\/item\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/([A-Za-z0-9_-]{1,200})$/;
+let shownRoute = inboxRoute;
+let detailRouteGeneration = 0;
+const navigation = createAppNavigation({
+  scope: "mail", base,
+  parse: (path) => {
+    if (path === "/") return inboxRoute;
+    if (path === "/settings") return settingsRoute;
+    const match = itemRoutePattern.exec(path);
+    return match ? { view: "mail", instance: match[1], id: match[2] } : null;
+  },
+  format: (route) => route.id ? `/item/${route.instance}/${route.id}` : route.view === "settings" ? "/settings" : "/",
+  fallback: () => inboxRoute,
+  render: renderRoute,
+  onHostChange: updateRouteLinks,
+});
+
+function updateRouteLinks() {
+  element("mail-tab").href = navigation.url(inboxRoute);
+  element("settings-tab").href = navigation.url(settingsRoute);
+  document.querySelector(".wordmark").href = navigation.url(inboxRoute);
+}
+
+async function renderRoute(route, opener) {
+  const previous = shownRoute;
+  shownRoute = route;
+  if (!active) return;
+  if (!systemState?.binding && route.view !== "settings") {
+    return navigation.go(settingsRoute, { replace: true });
+  }
+  const settings = route.view === "settings";
   element("mail-view").hidden = settings;
   element("settings-view").hidden = !settings;
-  element("mail-tab").setAttribute("aria-pressed", String(!settings));
-  element("settings-tab").setAttribute("aria-pressed", String(settings));
+  const selected = element(settings ? "settings-tab" : "mail-tab");
+  const other = element(settings ? "mail-tab" : "settings-tab");
+  selected.setAttribute("aria-current", "page");
+  other.removeAttribute("aria-current");
+  if (!route.id) {
+    if (previous.id || element("detail").open) {
+      detailRouteGeneration += 1;
+      clearDetails();
+    }
+    return;
+  }
+  if (route.instance !== systemState.binding.instance_id) {
+    navigation.go(inboxRoute, { replace: true });
+    showError("This scan belongs to a different mailbox.");
+    return;
+  }
+  if (openScan?.instance === route.instance && openScan.item.id === route.id && element("detail").open) return;
+  if (opener) detailOpener = opener;
+  const generation = ++detailRouteGeneration;
+  try {
+    await showDetail(route.id, route.instance);
+  } catch (error) {
+    if (generation === detailRouteGeneration && active && error.name !== "AbortError") {
+      navigation.go(inboxRoute, { replace: true });
+      showError(error.status === 404 ? "That mail item is no longer available." : error.message);
+    }
+  }
 }
+
 function text(tag, content, className) {
   const node = document.createElement(tag); node.textContent = content;
   if (className) node.className = className;
@@ -105,12 +173,12 @@ function text(tag, content, className) {
 }
 function storageState(item) {
   if (!item.clear_at || item.shred_status === "completed") return null;
-  const deadline = Date.parse(item.clear_at);
-  if (!Number.isFinite(deadline)) return null;
+  const deadline = parseDate(item.clear_at);
+  if (deadline === null) return null;
   return deadline <= Date.now() ? "past" : deadline <= Date.now() + 72 * 60 * 60 * 1000 ? "soon" : "stored";
 }
-function storageLabel(item) {
-  return { past: "Past storage date", soon: "Storage ends soon", stored: "Storage until" }[storageState(item)];
+function storageLabel(state) {
+  return { past: "Past storage date", soon: "Storage ends soon", stored: "Storage until" }[state];
 }
 function clearDetails() {
   detailGeneration += 1;
@@ -132,10 +200,106 @@ function releaseDocuments() {
   for (const url of objectUrls) URL.revokeObjectURL(url);
   objectUrls.clear();
 }
-async function documentBlob(path, signal) {
-  const blob = await (await request(path, { signal })).blob();
-  if (signal.aborted) throw new DOMException("Details closed", "AbortError");
-  const url = URL.createObjectURL(blob); objectUrls.add(url); return url;
+function mountScan(container, actions, { path, signal, thumbnail, quiet }) {
+  const original = text("section", "", "scan-document");
+  const heading = text("h3", "Original scan");
+  original.append(heading);
+  const status = text("p", "", "muted");
+  status.setAttribute("role", "status");
+  const placeholder = thumbnail?.naturalWidth ? text("img", "", "detail-thumbnail") : null;
+  if (placeholder) {
+    placeholder.src = thumbnail.src;
+    placeholder.alt = "First page of mail scan";
+    original.append(placeholder);
+  }
+  original.append(status);
+  const retry = text("button", "Retry scan", "quiet");
+  retry.type = "button";
+  retry.hidden = true;
+  original.append(retry);
+  const download = text("button", "Download scan PDF", quiet ? "quiet" : "");
+  download.type = "button";
+  actions.append(download);
+  container.append(original);
+
+  let pending;
+  function load() {
+    if (pending) return pending;
+    status.textContent = "Loading original scan…";
+    retry.hidden = true;
+    original.setAttribute("aria-busy", "true");
+    pending = (async () => {
+      try {
+        const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(35000)]);
+        const blob = await (await request(path, { signal: requestSignal })).blob();
+        if (blob.type !== "application/pdf" || await blob.slice(0, 5).text() !== "%PDF-") {
+          throw new Error("Stable returned a file that cannot be read as a PDF.");
+        }
+        if (signal.aborted) return null;
+        const url = URL.createObjectURL(blob);
+        objectUrls.add(url);
+        if (navigator.pdfViewerEnabled) {
+          const frame = text("iframe", "", "scan-pdf");
+          frame.title = "Original mail scan PDF";
+          frame.referrerPolicy = "no-referrer";
+          frame.src = url;
+          original.insertBefore(frame, status);
+          frame.addEventListener("load", () => {
+            if (signal.aborted) return;
+            placeholder?.remove();
+          }, { once: true });
+          status.textContent = "";
+        } else {
+          status.textContent = "Download the original to read all pages in this browser.";
+        }
+        return url;
+      } catch (error) {
+        pending = null;
+        if (!signal.aborted) {
+          retry.hidden = false;
+          status.textContent = error.status === 409
+            ? "This scan changed. Reopen the mail item to view the current version."
+            : "The original scan could not load.";
+        }
+        return null;
+      } finally {
+        original.removeAttribute("aria-busy");
+      }
+    })();
+    return pending;
+  }
+  retry.addEventListener("click", load);
+  download.addEventListener("click", async () => {
+    download.disabled = true;
+    try {
+      const url = await load();
+      if (!url || signal.aborted) return;
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "mail-scan.pdf";
+      link.click();
+    } finally {
+      download.disabled = false;
+    }
+  });
+  load();
+}
+
+function mountEnvelope(container, itemPath, signal) {
+  const disclosure = text("details", "", "envelope-disclosure");
+  const frame = text("div", "", "envelope");
+  disclosure.append(text("summary", "Envelope scan"), frame);
+  disclosure.addEventListener("toggle", () => {
+    if (!disclosure.open || signal.aborted || frame.dataset.imageState === "ready"
+      || frame.getAttribute("aria-busy") === "true") return;
+    envelopes.mount(frame, {
+      alt: "Envelope scan",
+      eager: true,
+      source: async (signal) => (await request(`${itemPath}/envelope`, { signal })).blob(),
+      errorText: "Envelope image unavailable",
+    });
+  });
+  container.append(disclosure);
 }
 async function showDetail(id, instance = itemCards.get(id)?.instance) {
   if (!instance) throw new Error("This mailbox is unavailable.");
@@ -159,12 +323,15 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
   badges.append(text("span", scanLabel(item.scan_status), "badge"));
   if (item.shred_status === "completed") badges.append(text("span", "Shredded", "badge"));
   content.append(badges);
-  content.append(text("p", `Received ${item.received_at ? formatDate(item.received_at) : "date not supplied by Stable"}`, "muted"));
-  if (!item.received_at) content.append(text("p", `First seen ${formatDate(item.first_seen_at * 1000)}`, "muted"));
+  const received = parseDate(item.received_at);
+  content.append(text("p", `Received ${received === null ? "date unavailable" : dateTime.format(received)}`, "muted"));
+  if (received === null) content.append(text("p", `First seen ${formatDate(item.first_seen_at * 1000)}`, "muted"));
   const storage = storageState(item);
   if (storage) {
     const storageNote = text("div", "", `storage-note ${storage === "soon" ? "attention" : ""}`);
-    storageNote.append(text("strong", storageLabel(item)), text("p", formatDate(item.clear_at), "storage-time"));
+    const deadline = text("time", formatDate(item.clear_at), "storage-time");
+    deadline.dateTime = item.clear_at;
+    storageNote.append(text("strong", storageLabel(storage)), deadline);
     if (storage === "past") storageNote.append(text("p", "The date has passed. Stable has not reported this item shredded. Check its current status in Stable."));
     if (storage === "soon") storageNote.append(text("p", "Review this item in Stable before the storage period ends."));
     content.append(storageNote);
@@ -189,34 +356,23 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
       actions.append(reviewLink);
     }
   }
-  if (item.has_envelope) {
-    const frame = text("div", "", "envelope");
-    content.append(frame);
-    envelopes.mount(frame, {
-      alt: "Envelope scan",
-      eager: true,
-      source: async (signal) => (await request(`${itemPath}/envelope`, { signal })).blob(),
-      errorText: "Envelope image unavailable",
+  const scanPath = `${itemPath}/revisions/${item.revision}`;
+  if (item.has_pdf && item.scan_status === "completed") {
+    mountScan(content, actions, {
+      path: `${scanPath}/pdf`,
+      signal: controller.signal,
+      thumbnail: entry?.previewPath === `${scanPath}/preview` ? entry.frame?.querySelector("img") : null,
+      quiet: review === "suggested",
     });
   }
-  if (item.has_pdf) {
-    let scanUrl;
-    const button = text("button", "Download scan PDF", review === "suggested" ? "quiet" : ""); button.type = "button";
-    button.addEventListener("click", () => action(async () => {
-      button.disabled = true;
-      try {
-        const url = scanUrl ??= await documentBlob(`${itemPath}/pdf`, controller.signal);
-        if (generation !== detailGeneration) return;
-        const link = document.createElement("a"); link.href = url; link.download = "mail-scan.pdf"; link.click();
-      } finally { button.disabled = false; }
-    }, "detail-error")); actions.append(button);
-  }
+  if (item.has_envelope) mountEnvelope(content, itemPath, controller.signal);
   if (item.has_ocr) {
     const button = text("button", "Read OCR text", "quiet"); button.type = "button";
     button.addEventListener("click", () => action(async () => {
       button.disabled = true;
       try {
-        const result = await json(`${itemPath}/ocr`, { signal: controller.signal });
+        const ocrPath = item.has_pdf && item.scan_status === "completed" ? scanPath : itemPath;
+        const result = await json(`${ocrPath}/ocr`, { signal: controller.signal });
         if (generation === detailGeneration) {
           const heading = text("h3", "OCR text"); heading.tabIndex = -1;
           content.append(heading, text("pre", result.pages.join("\n\n"), "ocr"));
@@ -267,10 +423,18 @@ function updateItemCard(card, item) {
   if (item.scan_notice) badges.append(text("span", "Scan needs attention", "badge attention"));
   if (item.shred_status === "completed") badges.append(text("span", "Shredded", "badge"));
   const body = card.querySelector(".item-content");
+  if (storage) {
+    const label = `${storageLabel(storage)} ${shortDate.format(new Date(item.clear_at))}`;
+    const tag = text("time", label, storage === "soon" ? "badge storage-tag attention" : "badge storage-tag");
+    tag.dateTime = item.clear_at;
+    tag.title = `${storageLabel(storage)} · ${formatDate(item.clear_at)}`;
+    tag.setAttribute("aria-label", tag.title);
+    badges.append(tag);
+  }
   body.replaceChildren(badges);
   if (item.summary) body.append(text("p", item.summary, "item-summary"));
-  body.append(text("p", item.received_at ? `Received ${formatDate(item.received_at)}` : `First seen ${formatDate(item.first_seen_at * 1000)}`, "date"));
-  if (storage) body.append(text("p", `${storageLabel(item)} · ${formatDate(item.clear_at)}`, storage === "soon" ? "deadline" : "date storage-date"));
+  const received = parseDate(item.received_at);
+  body.append(text("p", received === null ? `First seen ${formatDate(item.first_seen_at * 1000)}` : `Received ${dateTime.format(received)}`, "date"));
 }
 function renderItem(item) {
   const card = text("article", "", "mail-card");
@@ -279,7 +443,11 @@ function renderItem(item) {
     if (button.getAttribute("aria-busy") === "true") return;
     setButtonBusy(button, true);
     detailOpener = button;
-    try { await showDetail(item.id); }
+    try {
+      const instance = itemCards.get(item.id)?.instance;
+      if (!instance || !itemRoutePattern.test(`/item/${instance}/${item.id}`)) throw new Error("This mailbox is unavailable.");
+      await navigation.go({ view: "mail", instance, id: item.id }, { opener: button });
+    }
     finally { setButtonBusy(button, false); }
   }));
   card.append(button, text("div", "", "item-content"));
@@ -461,7 +629,7 @@ function refresh(background = false, retryLocations = false) {
       shell.setVersion(system.version);
       loadBinding(system); renderSyncStatus();
       if (!system.binding) {
-        setView(true);
+        navigation.go(settingsRoute, { replace: true });
         // Discovery contacts Stable. Automatic projection reads must never repeat it.
         if ((!background && !locationsRequested) || (retryLocations && element("location").options.length === 1)) await loadLocations(controller.signal);
       }
@@ -470,6 +638,7 @@ function refresh(background = false, retryLocations = false) {
       }));
       notice(""); showError("");
       await loadMail(false, background);
+      await navigation.restore();
     } catch (error) {
       if (error.name !== "AbortError" && error.status !== 401) {
         shell.setStatus("Connection lost · showing saved mail", "stale");
@@ -490,8 +659,13 @@ element("login").addEventListener("submit", (event) => { event.preventDefault();
 element("filters").addEventListener("submit", (event) => { event.preventDefault(); appliedFilters = readFilters(); action(() => loadMail()); });
 element("refresh").addEventListener("click", () => action(() => refresh(true, true)));
 element("load-more").addEventListener("click", () => action(() => loadMail(true)));
-element("mail-tab").addEventListener("click", () => setView(false));
-element("settings-tab").addEventListener("click", () => setView(true));
+for (const [link, route] of [[element("mail-tab"), inboxRoute], [element("settings-tab"), settingsRoute], [document.querySelector(".wordmark"), inboxRoute]]) {
+  link.addEventListener("click", (event) => {
+    if (!isPlainNavigationClick(event)) return;
+    event.preventDefault();
+    void navigation.go(route);
+  });
+}
 element("more-locations").addEventListener("click", () => action(loadLocations));
 element("location-form").addEventListener("submit", (event) => { event.preventDefault(); action(async () => {
   await json("v1/installation/location", { method: "POST", body: JSON.stringify({ location_id: element("location").value }) });
@@ -513,16 +687,16 @@ element("sync").addEventListener("click", () => action(async () => {
     renderSyncStatus(); scheduleRefresh();
   }
 }));
-dismissOnBackdrop(element("detail"), () => element("detail").close());
-element("close-detail").addEventListener("click", () => element("detail").close());
+function closeDetailRoute() { void navigation.backTo(inboxRoute); }
+dismissOnBackdrop(element("detail"), closeDetailRoute);
+element("close-detail").addEventListener("click", closeDetailRoute);
+element("detail").addEventListener("cancel", (event) => { event.preventDefault(); closeDetailRoute(); });
 element("detail").addEventListener("close", () => {
+  if (element("detail").open) return;
   openScan = null;
   detailGeneration += 1; detailController?.abort(); releaseDocuments();
-  if (active && detailOpener) (detailOpener.isConnected ? detailOpener : element("mail-heading")).focus();
+  if (active) (detailOpener?.isConnected ? detailOpener : element(shownRoute.view === "settings" ? "settings-tab" : "mail-heading")).focus();
   detailOpener = null;
-});
-document.querySelector(".wordmark").addEventListener("click", (event) => {
-  if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); setView(false); }
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) stopRefresh();
@@ -532,29 +706,8 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", () => { closed = true; active = false; clearPreviews(); clearDetails(); stopRefresh(); operationController?.abort(); });
 window.addEventListener("pageshow", (event) => { if (event.persisted) { closed = false; refresh().catch(() => {}); } });
-// The HA app panel delivers the route tail via its ingress messaging API.
-if (inHomeAssistant && window.parent !== window) {
-  let lastRoute;
-  window.addEventListener("message", (event) => {
-    if (event.source !== window.parent || event.origin !== location.origin || event.data?.type !== "home-assistant/properties") return;
-    const route = event.data.route?.path;
-    if (typeof route !== "string" || route === lastRoute) return;
-    lastRoute = route;
-    const match = /^\/item\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/([A-Za-z0-9_-]{1,200})$/.exec(route);
-    if (match) action(async () => {
-      if (element("detail").open) {
-        const dismissed = new Promise((resolve) => element("detail").addEventListener("close", resolve, { once: true }));
-        element("detail").close();
-        await dismissed;
-      }
-      await refresh();
-      if (lastRoute !== route || !active) return;
-      if (systemState.binding?.instance_id !== match[1]) throw new Error("This scan belongs to a different mailbox.");
-      await showDetail(match[2], match[1]);
-    });
-  });
-  window.parent.postMessage({ type: "home-assistant/subscribe-properties" }, location.origin);
-}
+updateRouteLinks();
+navigation.start();
 refresh().catch((error) => {
   if (error.status !== 401) showError(error.message || "Mail is unavailable.");
 });
