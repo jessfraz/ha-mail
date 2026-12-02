@@ -961,6 +961,36 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
                 )
 
 
+def exercise_sidebar(page: Page, origin: str) -> None:
+    """Use the native app inside a same-origin HA sidebar host."""
+    page.route(
+        "**/v1/instances/*/items/mail-a/revisions/1/pdf",
+        lambda route: route.fulfill(
+            content_type="application/pdf", body=original_pdf()
+        ),
+    )
+    page.goto(origin)
+    app = page.frame_locator("iframe")
+    card = app.get_by_role("button", name="Example Sender", exact=True)
+    card.click()
+    detail = app.get_by_role("dialog", name="Example Sender", exact=True)
+    expect(detail).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/0123abcd_mail/item/[a-f0-9-]+/mail-a$"))
+    page.reload()
+    expect(detail).to_be_visible()
+    expect(
+        detail.get_by_role("heading", name="Original scan", exact=True)
+    ).to_be_visible()
+    page.go_back()
+    expect(page).to_have_url(origin)
+    expect(detail).not_to_be_visible()
+    settings = app.get_by_role("link", name="Settings", exact=True)
+    settings.click()
+    expect(page).to_have_url(origin + "/settings")
+    page.reload()
+    expect(app.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
+
+
 def main() -> None:
     if sys.argv[1] == "--onboarding":
         onboarding_discovery(sys.argv[2], sys.argv[3])
@@ -973,9 +1003,38 @@ def main() -> None:
     hostname = upstream.hostname
     assert hostname is not None
     prefix = "/api/hassio_ingress/fixture"
+    sidebar = "/0123abcd_mail"
+    # Same-origin host for Home Assistant's app-panel messaging contract.
+    host = (
+        f'<iframe title="Mail" src="{prefix}/"></iframe>'
+        "<script>"
+        "const frame = document.querySelector('iframe');"
+        f"const prefix = '{sidebar}';"
+        "const properties = () => frame.contentWindow.postMessage({"
+        "type: 'home-assistant/properties', route: {prefix, "
+        "path: location.pathname.slice(prefix.length)}}, location.origin);"
+        "addEventListener('message', event => {"
+        "if (event.source !== frame.contentWindow || "
+        "event.origin !== location.origin) return;"
+        "const {type,path,options} = event.data;"
+        "if (type === 'home-assistant/subscribe-properties') properties();"
+        "if (type === 'home-assistant/navigate' && path.startsWith(prefix + '/')) {"
+        "const method = options.replace ? 'replaceState' : 'pushState';"
+        "history[method](options.data, '', path);"
+        "properties();}});"
+        "addEventListener('popstate', properties);"
+        "</script>"
+    ).encode()
 
     class Proxy(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if self.path == sidebar or self.path.startswith(sidebar + "/"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(host)))
+                self.end_headers()
+                self.wfile.write(host)
+                return
             if not self.path.startswith(prefix + "/"):
                 self.send_error(404)
                 return
@@ -1020,6 +1079,9 @@ def main() -> None:
             with test_context(browser, locale="en-US", timezone_id="UTC") as context:
                 exercise(new_page(context), native, native=True, version=version)
                 exercise(new_page(context), ingress_url, native=False, version=version)
+                exercise_sidebar(
+                    new_page(context), f"http://127.0.0.1:{proxy.server_port}{sidebar}"
+                )
             review_navigation(browser, ingress_url, Path(capture) if capture else None)
     finally:
         proxy.shutdown()
