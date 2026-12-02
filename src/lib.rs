@@ -5,6 +5,7 @@ pub mod error;
 pub mod installation;
 pub mod logging;
 pub mod models;
+mod preview;
 pub mod stable;
 pub mod store;
 pub mod supervisor;

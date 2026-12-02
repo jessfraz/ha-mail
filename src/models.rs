@@ -54,8 +54,15 @@ pub struct MailItem {
     pub revision: i64,
 }
 
+impl MailItem {
+    pub(crate) fn utility_scan_ready(&self) -> bool {
+        self.scan_status == "completed" && self.has_pdf && self.has_ocr
+    }
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct InboxPage {
+    pub utility_review: bool,
     pub instance_id: Option<uuid::Uuid>,
     pub items: Vec<InboxItem>,
     pub next_page_token: Option<String>,
@@ -111,6 +118,31 @@ impl InboxItem {
 pub struct Page<T> {
     pub items: Vec<T>,
     pub next_page_token: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema, sqlx::FromRow)]
+pub struct UtilityCandidate {
+    pub item_id: String,
+    pub revision: i64,
+    pub sender: String,
+    pub summary: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct UtilityQueue {
+    pub instance_id: Option<uuid::Uuid>,
+    pub items: Vec<UtilityCandidate>,
+}
+
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UtilityDecision {
+    NotBill,
+    Pending,
+    Imported,
+    Duplicate,
+    Archived,
+    Retry,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

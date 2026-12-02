@@ -2,7 +2,8 @@
 
 A physical mailbox for Home Assistant, backed by Stable.
 
-Mail shows envelopes, scan PDFs, OCR, summaries, and storage deadlines. It keeps
+Mail shows first-page previews, envelopes, original PDFs, OCR, summaries, and
+storage deadlines. It keeps
 a local SQLite record and polls Stable for changes. Forwarding, shredding,
 deposits, and scan requests stay in Stable.
 
@@ -40,6 +41,21 @@ instance_id, item_id, revision)` with the authenticated Home Assistant user
 to re-read the ordered OCR pages. The call checks the selected revision and
 mailbox before and after the provider read. Consumers that retain source
 evidence should also compare a digest of the pages when reopening a scan.
+
+Completed scans load a small first-page image as their cards come into view.
+Mail renders the original locally and shares a bounded, ten-minute memory
+cache for the same mailbox, item, and revision. Original PDF downloads and
+OCR remain available in the item details.
+
+## Review a paper bill in Utilities
+
+With Utilities installed, Mail checks newly completed or updated scans in the
+background. Earlier scans remain available for manual review.
+Utilities recognizes likely bills by sender or summary before Mail fetches the
+original and OCR. Utilities checks the actual document and records its review
+decision. A service interruption leaves the revision queued for another try.
+An administrator can also open a completed scan and select **Review in
+Utilities**, including a scan with only a PDF.
 
 ## CLI
 

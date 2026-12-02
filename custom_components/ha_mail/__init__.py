@@ -40,6 +40,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: MailConfigEntry) -> bool
         await async_check_startup_version(hass, entry, VERSION_REPAIR)
         raise
     entry.runtime_data = coordinator
+    # Routing and new-mail notifications also run if all count entities are disabled.
+    entry.async_on_unload(coordinator.async_add_listener(lambda: None))
     VersionChecks(hass, entry).async_start()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True

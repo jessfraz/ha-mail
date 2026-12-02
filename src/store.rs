@@ -332,6 +332,36 @@ impl Store {
                 .filter(|_| item.shred_status.as_deref() != Some("completed"));
             sqlx::query("INSERT INTO items (id, sender, scan_status, summary, archived, unread, clear_at, body, sort_at, first_seen_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET sender = excluded.sender, scan_status = excluded.scan_status, summary = excluded.summary, archived = excluded.archived, unread = excluded.unread, clear_at = excluded.clear_at, body = excluded.body, sort_at = excluded.sort_at, revision = excluded.revision")
                 .bind(&item.id).bind(&item.sender).bind(&item.scan_status).bind(&item.summary).bind(item.archived_at.is_some()).bind(item.read_at.is_none()).bind(clear_at).bind(serde_json::to_string(&item)?).bind(item.received_at.as_deref().and_then(crate::timestamps::rfc3339_seconds).unwrap_or(item.first_seen_at)).bind(item.first_seen_at).bind(item.revision).execute(&mut *transaction).await?;
+            if previous
+                .as_ref()
+                .is_none_or(|old| old.revision != item.revision)
+            {
+                if item.utility_scan_ready() {
+                    let new_scan = previous.as_ref().is_none_or(|old| {
+                        !old.utility_scan_ready()
+                            || old.summary != item.summary
+                            || old.sender != item.sender
+                            || old.scan_notice != item.scan_notice
+                    });
+                    if initial && new_scan {
+                        sqlx::query("INSERT INTO utility_reviews(item_id, revision, retry_at) VALUES (?, ?, 0) ON CONFLICT(item_id) DO UPDATE SET revision = excluded.revision, retry_at = 0, attempts = 0")
+                            .bind(&item.id).bind(item.revision).execute(&mut *transaction).await?;
+                    } else if previous.is_some() {
+                        // Keep a pending handoff current across read/archive edits.
+                        // Historical mail and previously handled bills stay quiet.
+                        sqlx::query("UPDATE utility_reviews SET revision = ? WHERE item_id = ?")
+                            .bind(item.revision)
+                            .bind(&item.id)
+                            .execute(&mut *transaction)
+                            .await?;
+                    }
+                } else if previous.as_ref().is_some_and(MailItem::utility_scan_ready) {
+                    sqlx::query("DELETE FROM utility_reviews WHERE item_id = ?")
+                        .bind(&item.id)
+                        .execute(&mut *transaction)
+                        .await?;
+                }
+            }
             if initial
                 && clear_at.is_some_and(|at| {
                     at <= time::OffsetDateTime::now_utc().unix_timestamp() + 259200
@@ -360,6 +390,29 @@ impl Store {
         transaction.commit().await?;
         Ok(())
     }
+    pub async fn utility_candidates(&self) -> Result<Vec<crate::models::UtilityCandidate>, Error> {
+        Ok(sqlx::query_as("SELECT q.item_id, q.revision, i.sender, i.summary FROM utility_reviews q JOIN items i ON i.id = q.item_id WHERE q.retry_at <= unixepoch() ORDER BY q.retry_at, q.item_id LIMIT 12")
+            .fetch_all(&self.pool).await?)
+    }
+
+    pub async fn utility_pending(&self, id: &str, revision: i64) -> Result<bool, Error> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM utility_reviews WHERE item_id = ? AND revision = ? AND retry_at IS NOT NULL)")
+            .bind(id).bind(revision).fetch_one(&self.pool).await?)
+    }
+
+    pub async fn finish_utility(
+        &self,
+        id: &str,
+        revision: i64,
+        decision: crate::models::UtilityDecision,
+    ) -> Result<(), Error> {
+        // Leave transient failures behind other work, across polls and restarts.
+        let retry = matches!(decision, crate::models::UtilityDecision::Retry);
+        sqlx::query("UPDATE utility_reviews SET attempts = min(attempts + 1, 8), retry_at = CASE WHEN ? THEN unixepoch() + min(30 * (1 << attempts), 3600) END WHERE item_id = ? AND revision = ? AND retry_at IS NOT NULL")
+            .bind(retry).bind(id).bind(revision).execute(&self.pool).await?;
+        Ok(())
+    }
+
     pub async fn failed(&self, code: &str) -> Result<(), Error> {
         sqlx::query("UPDATE sync_state SET error_code = ?, last_attempt_at = unixepoch(), archived_phase = 0, cursor = NULL WHERE singleton = 1").bind(code).execute(&self.pool).await?;
         Ok(())

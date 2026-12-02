@@ -8,7 +8,7 @@ COPY web ./web
 RUN cargo build --locked --release --bin mail
 
 FROM alpine:3.24
-RUN apk add --no-cache ca-certificates
+RUN apk add --no-cache ca-certificates poppler-utils
 COPY --from=build /build/target/release/mail /usr/local/bin/mail
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint
 RUN chmod 0755 /usr/local/bin/docker-entrypoint

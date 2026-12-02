@@ -175,7 +175,15 @@ async fn private_documents_require_local_identity_and_matching_provider_location
         .unwrap();
     assert_eq!(summary.headers()["cache-control"], "no-store");
     assert_eq!(summary.status(), 200);
-    for suffix in ["", "/pdf", "/ocr", "/envelope"] {
+    for suffix in [
+        "",
+        "/pdf",
+        "/ocr",
+        "/envelope",
+        "/revisions/1/preview",
+        "/revisions/1/pdf",
+        "/revisions/1/ocr",
+    ] {
         let wrong = uuid::Uuid::nil();
         let response = http
             .get(format!(
@@ -205,6 +213,23 @@ async fn private_documents_require_local_identity_and_matching_provider_location
     let body = result.text().await.unwrap();
     assert!(!body.contains("location-b"));
     assert!(!body.contains("fixture-key"));
+    // A replacement may be visible to Stable before the next mailbox sync.
+    // Never attach its bytes to the previous revision in another application.
+    let instance = store.binding().await.unwrap().unwrap().instance_id;
+    let mut replacement = item("mail-a", "location-a", Some("completed"));
+    replacement.scan_details.as_mut().unwrap().summary = Some("Changed original".into());
+    *fixture.items.lock().unwrap() = vec![replacement];
+    for asset in ["preview", "pdf", "ocr"] {
+        let response = http
+            .get(format!(
+                "{origin}/v1/instances/{instance}/items/mail-a/revisions/1/{asset}"
+            ))
+            .bearer_auth("test-owner".repeat(4))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 409);
+    }
     let ingress = api::start(
         "127.0.0.1:0".parse().unwrap(),
         Arc::new(
@@ -412,6 +437,7 @@ async fn timestamp_presence_reports_keep_backup_validation_and_http_errors() {
                 },
                 owner_id: Some("example-owner".into()),
                 property_review: false,
+                utility_review: false,
             })
             .send()
             .await

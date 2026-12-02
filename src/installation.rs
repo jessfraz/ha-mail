@@ -29,11 +29,15 @@ pub struct PresenceReport {
     pub owner_id: Option<String>,
     #[serde(default)]
     pub property_review: bool,
+    #[serde(default)]
+    pub utility_review: bool,
 }
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct InstallationReport {
     pub version: String,
     pub integration_connected: bool,
+    #[serde(default)]
+    pub utility_review: bool,
     pub property_review: bool,
     pub backup: BackupReport,
 }
@@ -42,6 +46,7 @@ struct Presence {
     backup: BackupReport,
     owner_id: Option<String>,
     property_review: bool,
+    utility_review: bool,
 }
 impl Presence {
     fn is_current(&self) -> bool {
@@ -63,6 +68,7 @@ impl Installation {
         InstallationReport {
             version: env!("CARGO_PKG_VERSION").into(),
             integration_connected: current.is_some(),
+            utility_review: current.is_some_and(|presence| presence.utility_review),
             property_review: current.is_some_and(|presence| presence.property_review),
             backup: current
                 .map(|presence| presence.backup.clone())
@@ -93,6 +99,7 @@ impl Installation {
             backup: report.backup,
             owner_id: report.owner_id,
             property_review: report.property_review,
+            utility_review: report.utility_review,
         });
         Ok(())
     }
@@ -113,6 +120,7 @@ mod tests {
                 backup: BackupReport::default(),
                 owner_id: Some("example-owner".into()),
                 property_review: true,
+                utility_review: false,
             })
             .await
             .unwrap();
@@ -124,6 +132,7 @@ mod tests {
             backup: BackupReport::default(),
             owner_id: Some("example-owner".into()),
             property_review: true,
+            utility_review: false,
         });
         assert!(!installation.is_owner("example-owner").await);
         assert!(!installation.report().await.integration_connected);
@@ -154,6 +163,7 @@ mod tests {
                         },
                         owner_id: None,
                         property_review: false,
+                        utility_review: false,
                     })
                     .await;
                 if OffsetDateTime::now_utc().unix_timestamp() != now {
@@ -187,6 +197,7 @@ mod tests {
                         },
                         owner_id: None,
                         property_review: false,
+                        utility_review: false,
                     })
                     .await
                     .is_err()

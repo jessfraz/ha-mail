@@ -32,6 +32,7 @@ pub struct Context {
     integration: Option<[u8; 32]>,
     ingress_peer: Option<IpAddr>,
     installation: Arc<Installation>,
+    previews: Arc<crate::preview::Previews>,
 }
 impl Context {
     pub fn new(store: Store, stable: Stable, environment: Environment, owner: &str) -> Self {
@@ -43,6 +44,7 @@ impl Context {
             integration: None,
             ingress_peer: None,
             installation: Arc::new(Installation::default()),
+            previews: Arc::default(),
         }
     }
     pub fn with_integration(mut self, token: &str) -> Self {
@@ -177,6 +179,12 @@ struct ScopedItemPath {
     id: String,
 }
 #[derive(Deserialize, JsonSchema)]
+struct RevisionPath {
+    instance: uuid::Uuid,
+    id: String,
+    revision: i64,
+}
+#[derive(Deserialize, JsonSchema)]
 struct OperationPath {
     id: uuid::Uuid,
 }
@@ -242,8 +250,9 @@ async fn inbox(
     administrator(&request)?;
     let context = request.context();
     let page = context.store.list(&query.into_inner()).await?;
-    let connected = context.installation.report().await.property_review;
+    let companions = context.installation.report().await;
     Ok(private(InboxPage {
+        utility_review: companions.utility_review,
         instance_id: context
             .store
             .binding()
@@ -252,7 +261,7 @@ async fn inbox(
         items: page
             .items
             .into_iter()
-            .map(|item| InboxItem::new(item, connected))
+            .map(|item| InboxItem::new(item, companions.property_review))
             .collect(),
         next_page_token: page.next_page_token,
     }))
@@ -359,6 +368,105 @@ async fn item_document(
         .await
         .map_err(provider)?;
     document_response(document.bytes, document.content_type)
+}
+
+async fn current_scan(
+    context: &Context,
+    path: &RevisionPath,
+) -> Result<(Binding, MailItem), HttpError> {
+    let binding = checked_binding(context, Some(path.instance)).await?;
+    let item = context.store.item(&path.id).await?;
+    if item.revision != path.revision || item.scan_status != "completed" || !item.has_pdf {
+        return Err(fail(Status::CONFLICT, "scan_changed"));
+    }
+    Ok((binding, item))
+}
+
+async fn observed_scan(
+    context: &Context,
+    path: &RevisionPath,
+) -> Result<crate::stable::ProviderItem, HttpError> {
+    let (binding, expected) = current_scan(context, path).await?;
+    let provider_item = context
+        .stable
+        .item(&path.id, &binding.location_id)
+        .await
+        .map_err(provider)?;
+    let mut snapshot = provider_item
+        .snapshot(expected.observed_at)
+        .map_err(provider)?;
+    snapshot.first_seen_at = expected.first_seen_at;
+    snapshot.revision = expected.revision;
+    if snapshot != expected {
+        return Err(fail(Status::CONFLICT, "scan_changed"));
+    }
+    Ok(provider_item)
+}
+
+async fn revision_pdf(context: &Context, path: &RevisionPath) -> Result<Response<Body>, HttpError> {
+    let item = observed_scan(context, path).await?;
+    let document = context
+        .stable
+        .document(&item, DocumentKind::Pdf)
+        .await
+        .map_err(provider)?;
+    current_scan(context, path).await?;
+    document_response(document.bytes, document.content_type)
+}
+
+async fn revision_ocr(context: &Context, path: &RevisionPath) -> Result<Private<Ocr>, HttpError> {
+    let item = observed_scan(context, path).await?;
+    let pages = context.stable.ocr(&item).await.map_err(provider)?;
+    current_scan(context, path).await?;
+    Ok(private(pages))
+}
+
+#[endpoint {method=GET,path="/v1/instances/{instance}/items/{id}/revisions/{revision}/pdf",tags=["documents"]}]
+async fn scan_original(
+    request: RequestContext<Arc<Context>>,
+    path: Path<RevisionPath>,
+) -> Result<Response<Body>, HttpError> {
+    administrator(&request)?;
+    revision_pdf(request.context(), &path.into_inner()).await
+}
+
+#[endpoint {method=GET,path="/v1/instances/{instance}/items/{id}/revisions/{revision}/ocr",tags=["documents"]}]
+async fn scan_ocr(
+    request: RequestContext<Arc<Context>>,
+    path: Path<RevisionPath>,
+) -> Result<Private<Ocr>, HttpError> {
+    administrator(&request)?;
+    revision_ocr(request.context(), &path.into_inner()).await
+}
+
+#[endpoint {method=GET,path="/v1/instances/{instance}/items/{id}/revisions/{revision}/preview",tags=["documents"]}]
+async fn scan_preview(
+    request: RequestContext<Arc<Context>>,
+    path: Path<RevisionPath>,
+) -> Result<Response<Body>, HttpError> {
+    administrator(&request)?;
+    let path = path.into_inner();
+    let context = request.context();
+    current_scan(context, &path).await?;
+    let key = crate::preview::ScanKey {
+        instance: path.instance,
+        item: path.id.clone(),
+        revision: path.revision,
+    };
+    let page = context
+        .previews
+        .get(key, || async {
+            let item = observed_scan(context, &path).await?;
+            let document = context
+                .stable
+                .document(&item, DocumentKind::Pdf)
+                .await
+                .map_err(provider)?;
+            Ok(document.bytes)
+        })
+        .await?;
+    current_scan(context, &path).await?;
+    document_response(page, "image/jpeg")
 }
 
 #[endpoint {method=GET,path="/v1/items/{id}/pdf",tags=["documents"]}]
@@ -568,15 +676,90 @@ async fn installation_check(
     owner(&request)?;
     Ok(private(request.context().installation.report().await))
 }
+fn integration(request: &RequestContext<Arc<Context>>) -> Result<(), HttpError> {
+    if request.context().ingress_peer.is_some()
+        || !matches!(authenticate(request)?.role, Role::Integration)
+    {
+        return Err(fail(Status::FORBIDDEN, "integration_required"));
+    }
+    Ok(())
+}
+
+#[endpoint {method=GET,path="/v1/integration/utility-reviews",tags=["mail"]}]
+async fn utility_queue(
+    request: RequestContext<Arc<Context>>,
+) -> Result<Private<crate::models::UtilityQueue>, HttpError> {
+    integration(&request)?;
+    let store = &request.context().store;
+    Ok(private(crate::models::UtilityQueue {
+        instance_id: store.binding().await?.map(|binding| binding.instance_id),
+        items: store.utility_candidates().await?,
+    }))
+}
+
+async fn queued_scan(context: &Context, path: &RevisionPath) -> Result<(), HttpError> {
+    checked_binding(context, Some(path.instance)).await?;
+    if !context
+        .store
+        .utility_pending(&path.id, path.revision)
+        .await?
+    {
+        return Err(fail(Status::CONFLICT, "scan_not_queued"));
+    }
+    Ok(())
+}
+
+#[endpoint {method=GET,path="/v1/integration/utility-reviews/{instance}/{id}/{revision}/pdf",tags=["documents"]}]
+async fn utility_pdf(
+    request: RequestContext<Arc<Context>>,
+    path: Path<RevisionPath>,
+) -> Result<Response<Body>, HttpError> {
+    integration(&request)?;
+    let path = path.into_inner();
+    let context = request.context();
+    queued_scan(context, &path).await?;
+    let original = revision_pdf(context, &path).await?;
+    queued_scan(context, &path).await?;
+    Ok(original)
+}
+
+#[endpoint {method=GET,path="/v1/integration/utility-reviews/{instance}/{id}/{revision}/ocr",tags=["documents"]}]
+async fn utility_ocr(
+    request: RequestContext<Arc<Context>>,
+    path: Path<RevisionPath>,
+) -> Result<Private<Ocr>, HttpError> {
+    integration(&request)?;
+    let path = path.into_inner();
+    let context = request.context();
+    queued_scan(context, &path).await?;
+    let pages = revision_ocr(context, &path).await?;
+    queued_scan(context, &path).await?;
+    Ok(pages)
+}
+
+#[endpoint {method=POST,path="/v1/integration/utility-reviews/{instance}/{id}/{revision}",tags=["mail"]}]
+async fn utility_finish(
+    request: RequestContext<Arc<Context>>,
+    path: Path<RevisionPath>,
+    body: TypedBody<crate::models::UtilityDecision>,
+) -> Result<HttpResponseUpdatedNoContent, HttpError> {
+    integration(&request)?;
+    let path = path.into_inner();
+    current_scan(request.context(), &path).await?;
+    request
+        .context()
+        .store
+        .finish_utility(&path.id, path.revision, body.into_inner())
+        .await?;
+    Ok(HttpResponseUpdatedNoContent())
+}
+
 #[endpoint {method=POST,path="/v1/integration/presence",tags=["installation"]}]
 async fn presence(
     request: RequestContext<Arc<Context>>,
     body: TypedBody<PresenceReport>,
 ) -> Result<HttpResponseUpdatedNoContent, HttpError> {
-    let p = authenticate(&request)?;
-    if !matches!(p.role, Role::Integration) || request.context().ingress_peer.is_some() {
-        return Err(fail(Status::FORBIDDEN, "integration_required"));
-    }
+    integration(&request)?;
     request
         .context()
         .installation
@@ -680,7 +863,7 @@ async fn schema(request: RequestContext<Arc<Context>>) -> Result<Response<Body>,
 }
 pub fn description() -> Result<ApiDescription<Arc<Context>>> {
     let mut api = ApiDescription::new();
-    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 33] = [
+    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 40] = [
         health.into(),
         system.into(),
         summary.into(),
@@ -689,6 +872,9 @@ pub fn description() -> Result<ApiDescription<Arc<Context>>> {
         item_get.into(),
         scoped_item.into(),
         scoped_pdf.into(),
+        scan_preview.into(),
+        scan_original.into(),
+        scan_ocr.into(),
         scoped_envelope.into(),
         scoped_ocr.into(),
         item_events.into(),
@@ -706,6 +892,10 @@ pub fn description() -> Result<ApiDescription<Arc<Context>>> {
         installation.into(),
         installation_check.into(),
         presence.into(),
+        utility_queue.into(),
+        utility_ocr.into(),
+        utility_pdf.into(),
+        utility_finish.into(),
         index.into(),
         script.into(),
         kit_script.into(),
