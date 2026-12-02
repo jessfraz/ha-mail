@@ -14,7 +14,7 @@ from pytest_homeassistant.typing import ClientSessionGenerator
 from custom_components.ha_mail._app_kit.version import LOADED_VERSION
 from custom_components.ha_mail.client import Actor, BackendResponse
 from custom_components.ha_mail.const import DOMAIN
-from custom_components.ha_mail.http import async_read_scan
+from custom_components.ha_mail.http import async_read_scan, async_read_scan_document
 from custom_components.ha_mail.repairs import VERSION_REPAIR
 
 
@@ -59,7 +59,7 @@ async def test_review_links_are_scoped_to_the_bound_mailbox(
     response = await client.get(path.format(instance))
     assert response.status == 200
     assert (await response.json())["id"] == "mail-a"
-    for suffix in ["", "/ocr", "/pdf", "/envelope"]:
+    for suffix in ["", "/ocr", "/pdf", "/envelope", "/revisions/1/preview"]:
         wrong = path.format("00000000-0000-4000-8000-000000000000") + suffix
         assert (await client.get(wrong)).status == 404
 
@@ -86,6 +86,14 @@ async def test_nonadmin_cannot_forge_admin_claims_or_read_contents(
             headers=headers,
         )
     ).status == 403
+    assert (
+        await client.get(
+            "/api/ha_mail/v1/instances/00000000-0000-4000-8000-000000000000/items/mail-a/revisions/1/preview"
+        )
+    ).status == 403
+    assert (
+        await client.get("/api/ha_mail/v1/integration/utility-reviews")
+    ).status == 404
     response = await client.get("/api/ha_mail/v1/summary")
     assert response.status == 200
     assert (await response.json())["ready_scans"] == 1
@@ -128,6 +136,7 @@ async def test_entities_and_diagnostics_do_not_contain_mail_contents(
     }
 
 
+@pytest.mark.parametrize("document", [True, False])
 @pytest.mark.parametrize("interruption", ["none", "unload", "deactivate", "replace"])
 async def test_canonical_scan_requires_live_admin_and_coordinator(
     hass: HomeAssistant,
@@ -136,6 +145,7 @@ async def test_canonical_scan_requires_live_admin_and_coordinator(
     hass_user: User,
     entry: MockConfigEntry,
     interruption: str,
+    document: bool,
 ) -> None:
     client = await hass_client()
     system = await (await client.get("/api/ha_mail/v1/system")).json()
@@ -152,6 +162,10 @@ async def test_canonical_scan_requires_live_admin_and_coordinator(
 
     async def read(method: str, path: str, *, actor: Actor) -> BackendResponse:
         nonlocal ocr_requested
+        if path.endswith("/pdf"):
+            return BackendResponse(
+                200, b"%PDF-1.4\n", {"Content-Type": "application/pdf"}
+            )
         if not path.endswith("/ocr"):
             response = await request(method, path, actor=actor)
             if ocr_requested and interruption == "replace":
@@ -167,9 +181,14 @@ async def test_canonical_scan_requires_live_admin_and_coordinator(
         return BackendResponse(200, b'{"pages":["first","second"]}', {})
 
     with patch.object(backend, "request", side_effect=read):
-        scan = async_read_scan(hass, hass_admin_user, instance, "mail-a", revision)
+        reader = async_read_scan_document if document else async_read_scan
+        scan = reader(hass, hass_admin_user, instance, "mail-a", revision)
         if interruption == "none":
-            assert await scan == ("first", "second")
+            assert await scan == (
+                (("first", "second"), b"%PDF-1.4\n")
+                if document
+                else ("first", "second")
+            )
         elif interruption == "unload":
             with pytest.raises(web.HTTPServiceUnavailable):
                 await scan
@@ -179,3 +198,77 @@ async def test_canonical_scan_requires_live_admin_and_coordinator(
         else:
             with pytest.raises(web.HTTPConflict):
                 await scan
+
+
+async def test_unattended_scan_routes_one_revision_without_an_admin_or_open_ui(
+    hass: HomeAssistant, entry: MockConfigEntry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the real SQLite queue, HA worker and durable acknowledgment."""
+    import asyncio
+    import sys
+    from types import ModuleType
+
+    owner = entry.runtime_data
+    client = owner.client
+    original = client.request
+    deliveries: list[tuple[tuple[str, ...], bytes]] = []
+    requested: list[str] = []
+    gate = asyncio.Event()
+
+    async def route_scan(
+        target: HomeAssistant,
+        instance: str,
+        item: str,
+        revision: int,
+        pages: tuple[str, ...],
+        pdf: bytes,
+    ) -> str:
+        assert target is hass and instance and item == "mail-a" and revision == 1
+        deliveries.append((pages, pdf))
+        return "pending"
+
+    module = ModuleType("custom_components.utilities.mail_review")
+    monkeypatch.setattr(
+        module,
+        "is_automatic_mail_candidate",
+        lambda sender, summary: True,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        module, "async_route_automatic_mail_scan", route_scan, raising=False
+    )
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    async def transport(
+        method: str, path: str, *, actor: Actor, body: bytes | None = None
+    ) -> BackendResponse:
+        assert (
+            actor.user_id is None
+            and not actor.admin
+            and actor.system_actor == "ha:integration"
+        )
+        if path.endswith("/ocr"):
+            requested.append("ocr")
+            await gate.wait()
+            return BackendResponse(
+                200, b'{"pages":["Synthetic billing statement"]}', {}
+            )
+        if path.endswith("/pdf"):
+            requested.append("pdf")
+            return BackendResponse(200, b"%PDF-1.4\n", {})
+        return await original(method, path, body=body, actor=actor)
+
+    with patch.object(client, "request", side_effect=transport):
+        worker = owner.utility_reviews
+        worker.schedule()
+        task = worker.task
+        assert task is not None
+        worker.schedule()
+        assert task is worker.task
+        gate.set()
+        await task
+        assert deliveries == [(("Synthetic billing statement",), b"%PDF-1.4\n")]
+        worker.schedule()
+        assert worker.task is not None
+        await worker.task
+        assert requested == ["ocr", "pdf"]

@@ -16,6 +16,7 @@ from ._app_kit.version import LOADED_VERSION
 from .client import MailClient, ResponseTooLarge
 from .const import DOMAIN
 from .models import MailStatus
+from .utility_reviews import UtilityReviews
 
 
 class MailCoordinator(DataUpdateCoordinator[MailStatus]):
@@ -33,6 +34,7 @@ class MailCoordinator(DataUpdateCoordinator[MailStatus]):
         )
         self.client = client
         self.entry = entry
+        self.utility_reviews = UtilityReviews(hass, entry, client)
         self._offset_store = Store[dict[str, int]](
             hass, 1, f"{DOMAIN}.{entry.entry_id}"
         )
@@ -61,19 +63,31 @@ class MailCoordinator(DataUpdateCoordinator[MailStatus]):
             else:
                 ir.async_delete_issue(self.hass, DOMAIN, "sync_failed")
             await self._events()
-            await self.client.request(
-                "POST",
-                "/v1/integration/presence",
-                body=json.dumps(
-                    {
-                        "version": LOADED_VERSION,
-                        "property_review": frontend.async_panel_exists(
-                            self.hass, "property-mail-review"
-                        ),
-                        "backup": {"status": "unavailable", "last_backup": None},
-                    }
-                ).encode(),
+            utilities_present = frontend.async_panel_exists(
+                self.hass, "utilities-mail-review"
             )
+            if utilities_present:
+                self.utility_reviews.schedule()
+            presence: dict[str, object] = {
+                "version": LOADED_VERSION,
+                "property_review": frontend.async_panel_exists(
+                    self.hass, "property-mail-review"
+                ),
+                "backup": {"status": "unavailable", "last_backup": None},
+            }
+            if utilities_present:
+                presence["utility_review"] = True
+            response = await self.client.request(
+                "POST", "/v1/integration/presence", body=json.dumps(presence).encode()
+            )
+            if utilities_present and response.status in {400, 422}:
+                # Older Mail apps reject unknown fields during rolling upgrades.
+                del presence["utility_review"]
+                await self.client.request(
+                    "POST",
+                    "/v1/integration/presence",
+                    body=json.dumps(presence).encode(),
+                )
             return result
         except (ClientError, TimeoutError, ValueError, ResponseTooLarge) as err:
             raise UpdateFailed("Mail service is unavailable") from err

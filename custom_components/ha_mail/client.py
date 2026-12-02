@@ -73,6 +73,16 @@ class BackendResponse:
         """Decode an upstream JSON document."""
         return json.loads(self.body)
 
+    def ocr_pages(self) -> tuple[str, ...]:
+        """Return canonical OCR without accepting a malformed page list."""
+        data = self.json()
+        pages = data.get("pages") if isinstance(data, dict) else None
+        if not isinstance(pages, list) or not all(
+            isinstance(page, str) for page in pages
+        ):
+            raise ValueError("Invalid OCR response")
+        return tuple(pages)
+
 
 class MailClient:
     """Forward only requests constructed by the adapter."""

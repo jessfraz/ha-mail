@@ -263,10 +263,14 @@
           "next_page_token": {
             "nullable": true,
             "type": "string"
+          },
+          "utility_review": {
+            "type": "boolean"
           }
         },
         "required": [
-          "items"
+          "items",
+          "utility_review"
         ],
         "type": "object"
       },
@@ -279,6 +283,10 @@
             "type": "boolean"
           },
           "property_review": {
+            "type": "boolean"
+          },
+          "utility_review": {
+            "default": false,
             "type": "boolean"
           },
           "version": {
@@ -504,6 +512,10 @@
             "default": false,
             "type": "boolean"
           },
+          "utility_review": {
+            "default": false,
+            "type": "boolean"
+          },
           "version": {
             "type": "string"
           }
@@ -669,13 +681,67 @@
           "version"
         ],
         "type": "object"
+      },
+      "UtilityCandidate": {
+        "properties": {
+          "item_id": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sender": {
+            "type": "string"
+          },
+          "summary": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "revision",
+          "sender"
+        ],
+        "type": "object"
+      },
+      "UtilityDecision": {
+        "enum": [
+          "not_bill",
+          "pending",
+          "imported",
+          "duplicate",
+          "archived",
+          "retry"
+        ],
+        "type": "string"
+      },
+      "UtilityQueue": {
+        "properties": {
+          "instance_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UtilityCandidate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
       }
     }
   },
   "info": {
     "description": "Location-bound physical mail snapshots, documents, and GET-only synchronization. Stable credentials remain server-side. Physical mail actions are not implemented.",
     "title": "Mail API",
-    "version": "0.1.10"
+    "version": "0.1.11"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -1348,6 +1414,161 @@
         ]
       }
     },
+    "/v1/instances/{instance}/items/{id}/revisions/{revision}/ocr": {
+      "get": {
+        "operationId": "scan_ocr",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ocr"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/v1/instances/{instance}/items/{id}/revisions/{revision}/pdf": {
+      "get": {
+        "operationId": "scan_original",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "*/*": {
+                "schema": {}
+              }
+            },
+            "description": ""
+          }
+        },
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/v1/instances/{instance}/items/{id}/revisions/{revision}/preview": {
+      "get": {
+        "operationId": "scan_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "*/*": {
+                "schema": {}
+              }
+            },
+            "description": ""
+          }
+        },
+        "tags": [
+          "documents"
+        ]
+      }
+    },
     "/v1/integration/presence": {
       "post": {
         "operationId": "presence",
@@ -1374,6 +1595,207 @@
         },
         "tags": [
           "installation"
+        ]
+      }
+    },
+    "/v1/integration/utility-reviews": {
+      "get": {
+        "operationId": "utility_queue",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UtilityQueue"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "mail"
+        ]
+      }
+    },
+    "/v1/integration/utility-reviews/{instance}/{id}/{revision}": {
+      "post": {
+        "operationId": "utility_finish",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UtilityDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "resource updated"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "mail"
+        ]
+      }
+    },
+    "/v1/integration/utility-reviews/{instance}/{id}/{revision}/ocr": {
+      "get": {
+        "operationId": "utility_ocr",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ocr"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "documents"
+        ]
+      }
+    },
+    "/v1/integration/utility-reviews/{instance}/{id}/{revision}/pdf": {
+      "get": {
+        "operationId": "utility_pdf",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "*/*": {
+                "schema": {}
+              }
+            },
+            "description": ""
+          }
+        },
+        "tags": [
+          "documents"
         ]
       }
     },

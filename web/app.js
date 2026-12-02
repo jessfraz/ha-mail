@@ -1,5 +1,5 @@
 import { shell } from "./shell.js";
-import { setNotice } from "./app-kit.js";
+import { createImageLoader, dismissOnBackdrop, setButtonBusy, setNotice } from "./app-kit.js";
 
 const element = (id) => {
   const node = document.getElementById(id);
@@ -34,6 +34,9 @@ let bindingLocation = null;
 let loadedPages = 1;
 let appliedFilters = null;
 const itemCards = new Map();
+const previews = createImageLoader();
+const envelopes = createImageLoader();
+let utilityReview = false;
 const objectUrls = new Set();
 const base = new URL(document.baseURI);
 const inHomeAssistant = base.pathname.startsWith("/api/hassio_ingress/");
@@ -60,14 +63,9 @@ function expiredSession() {
   stopRefresh();
   operationController?.abort();
   token = "";
-  detailGeneration += 1;
-  detailController?.abort();
-  releaseDocuments();
-  if (element("detail").open) element("detail").close();
-  element("detail-content").replaceChildren();
-  element("detail-actions").replaceChildren();
-  element("items").replaceChildren();
-  itemCards.clear();
+  clearDetails();
+  clearPreviews();
+  utilityReview = false;
   element("app").hidden = true; element("app-footer").hidden = true; element("refresh").hidden = true;
   element("login").hidden = base.pathname !== "/";
   notice(base.pathname === "/" ? "Connect to view mail." : "The Home Assistant session expired. Reload Home Assistant to reconnect.");
@@ -80,7 +78,7 @@ async function request(path, options = {}) {
   if (options.body) headers.set("Content-Type", "application/json");
   const response = await fetch(new URL(path, base), { ...options, headers, cache: "no-store", redirect: "error" });
   if (!response.ok) {
-    if (response.status === 401) expiredSession();
+    if (response.status === 401 || response.status === 403 && (path.startsWith("v1/instances/") || path.startsWith("v1/inbox"))) expiredSession();
     const error = new Error(response.status === 401 ? "Reconnect to continue." : response.status === 403 ? "Administrator access is required." : response.status === 409 ? "A sync is already running, or this mailbox is already configured." : "Mail is unavailable. Try again shortly.");
     error.status = response.status;
     throw error;
@@ -114,7 +112,23 @@ function storageState(item) {
 function storageLabel(item) {
   return { past: "Past storage date", soon: "Storage ends soon", stored: "Storage until" }[storageState(item)];
 }
+function clearDetails() {
+  detailGeneration += 1;
+  detailController?.abort();
+  openScan = null;
+  releaseDocuments();
+  if (element("detail").open) element("detail").close();
+  element("detail-title").textContent = "";
+  element("detail-content").replaceChildren();
+  element("detail-actions").replaceChildren();
+}
+function clearPreviews() {
+  previews.reset();
+  itemCards.clear();
+  element("items").replaceChildren();
+}
 function releaseDocuments() {
+  envelopes.reset();
   for (const url of objectUrls) URL.revokeObjectURL(url);
   objectUrls.clear();
 }
@@ -176,11 +190,14 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
     }
   }
   if (item.has_envelope) {
-    const image = document.createElement("img"); image.alt = "Envelope scan"; image.className = "envelope"; content.append(image);
-    documentBlob(`${itemPath}/envelope`, controller.signal).then((url) => {
-      if (generation !== detailGeneration) { URL.revokeObjectURL(url); objectUrls.delete(url); return; }
-      image.src = url;
-    }).catch((error) => { if (error.name !== "AbortError" && generation === detailGeneration) image.replaceWith(text("p", "Envelope image is unavailable.", "muted")); });
+    const frame = text("div", "", "envelope");
+    content.append(frame);
+    envelopes.mount(frame, {
+      alt: "Envelope scan",
+      eager: true,
+      source: async (signal) => (await request(`${itemPath}/envelope`, { signal })).blob(),
+      errorText: "Envelope image unavailable",
+    });
   }
   if (item.has_pdf) {
     let scanUrl;
@@ -209,7 +226,34 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
     }, "detail-error")); actions.append(button);
   }
   if (reviewLink && review !== "suggested") actions.append(reviewLink);
+  if (inHomeAssistant && utilityReview && item.has_pdf && item.scan_status === "completed") {
+    const link = text("a", "Review in Utilities", "review-link");
+    link.href = `/utilities-mail-review/${encodeURIComponent(instance)}/${encodeURIComponent(id)}`;
+    link.target = "_top";
+    link.referrerPolicy = "no-referrer";
+    actions.append(link);
+  }
   if (!element("detail").open) element("detail").showModal();
+}
+function updatePreview(entry, item, instance) {
+  const path = instance && item.scan_status === "completed" && item.has_pdf
+    ? `v1/instances/${encodeURIComponent(instance)}/items/${encodeURIComponent(item.id)}/revisions/${item.revision}/preview`
+    : null;
+  const retry = entry.frame?.dataset.imageState === "error" && Date.now() >= entry.retryAfter;
+  if (entry.previewPath === path && !retry) return;
+  entry.disposePreview?.();
+  entry.frame?.remove();
+  entry.previewPath = path;
+  entry.retryAfter = Date.now() + 30000;
+  if (!path) return;
+  const frame = text("div", "", "scan-preview");
+  entry.frame = frame;
+  entry.card.prepend(frame);
+  entry.disposePreview = previews.mount(frame, {
+    alt: "First page of mail scan",
+    source: async (signal) => (await request(path, { signal })).blob(),
+    errorText: "Preview unavailable",
+  });
 }
 function updateItemCard(card, item) {
   const storage = storageState(item);
@@ -233,10 +277,10 @@ function renderItem(item) {
   const button = text("button", "", "item-open"); button.type = "button";
   button.addEventListener("click", () => action(async () => {
     if (button.getAttribute("aria-busy") === "true") return;
-    button.setAttribute("aria-busy", "true");
+    setButtonBusy(button, true);
     detailOpener = button;
     try { await showDetail(item.id); }
-    finally { button.removeAttribute("aria-busy"); }
+    finally { setButtonBusy(button, false); }
   }));
   card.append(button, text("div", "", "item-content"));
   updateItemCard(card, item);
@@ -273,18 +317,30 @@ async function loadMail(append = false, background = false) {
     if (!background) element("items").setAttribute("aria-busy", "true");
     let cursor = append ? nextPage : null;
     const incoming = [];
+    let mailbox = null;
+    let utilitiesAvailable = false;
     for (let page = 0; page < pages; page += 1) {
       const query = new URLSearchParams(filters); query.set("limit", "50");
       if (cursor) query.set("page_token", cursor);
       const result = await json(`v1/inbox?${query}`, { signal: controller.signal });
+      if (page && mailbox !== result.instance_id) return;
+      mailbox = result.instance_id;
+      utilitiesAvailable = result.utility_review === true;
       incoming.push(...result.items.map((item) => ({ item, instance: result.instance_id }))); cursor = result.next_page_token;
       if (!cursor) break;
     }
     if (listController !== controller || controller.signal.aborted || !active) return;
+    utilityReview = utilitiesAvailable;
+    if (openScan && mailbox !== openScan.instance) element("detail").close();
+    if (append && itemCards.size && itemCards.values().next().value.instance !== mailbox) {
+      clearPreviews();
+      return loadMail();
+    }
     let removedFocus = false;
     if (!append) {
       const keep = new Set(incoming.map(({ item }) => item.id));
-      for (const [id, { card }] of itemCards) if (!keep.has(id)) {
+      for (const [id, { card, disposePreview }] of itemCards) if (!keep.has(id)) {
+        disposePreview?.();
         removedFocus ||= card.contains(document.activeElement);
         card.remove(); itemCards.delete(id);
       }
@@ -293,10 +349,10 @@ async function loadMail(append = false, background = false) {
       let entry = itemCards.get(item.id);
       if (!entry) { entry = { card: renderItem(item) }; itemCards.set(item.id, entry); }
       else updateItemCard(entry.card, item);
+      updatePreview(entry, item, instance);
       entry.item = item;
       entry.instance = instance;
-      if (element("detail").open && openScan?.item.id === item.id && openScan.instance === instance &&
-          (openScan.item.scan_status !== item.scan_status || openScan.item.has_pdf !== item.has_pdf || openScan.item.has_ocr !== item.has_ocr)) {
+      if (element("detail").open && openScan?.item.id === item.id && openScan.instance === instance && openScan.item.revision !== item.revision) {
         await showDetail(item.id, instance);
       }
       // Existing card buttons retain focus and dialog return targets across reads.
@@ -457,11 +513,13 @@ element("sync").addEventListener("click", () => action(async () => {
     renderSyncStatus(); scheduleRefresh();
   }
 }));
+dismissOnBackdrop(element("detail"), () => element("detail").close());
 element("close-detail").addEventListener("click", () => element("detail").close());
 element("detail").addEventListener("close", () => {
   openScan = null;
   detailGeneration += 1; detailController?.abort(); releaseDocuments();
-  if (active && detailOpener && !detailOpener.isConnected) element("mail-heading").focus();
+  if (active && detailOpener) (detailOpener.isConnected ? detailOpener : element("mail-heading")).focus();
+  detailOpener = null;
 });
 document.querySelector(".wordmark").addEventListener("click", (event) => {
   if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); setView(false); }
@@ -472,7 +530,7 @@ document.addEventListener("visibilitychange", () => {
     Promise.resolve(refreshPromise).catch(() => {}).then(() => { if (active && !closed && !document.hidden) refresh(true).catch(() => {}); });
   }
 });
-window.addEventListener("pagehide", () => { closed = true; active = false; stopRefresh(); operationController?.abort(); detailGeneration += 1; detailController?.abort(); releaseDocuments(); });
+window.addEventListener("pagehide", () => { closed = true; active = false; clearPreviews(); clearDetails(); stopRefresh(); operationController?.abort(); });
 window.addEventListener("pageshow", (event) => { if (event.persisted) { closed = false; refresh().catch(() => {}); } });
 // The HA app panel delivers the route tail via its ingress messaging API.
 if (inHomeAssistant && window.parent !== window) {

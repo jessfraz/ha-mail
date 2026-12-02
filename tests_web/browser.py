@@ -42,6 +42,16 @@ def card_hover(page: Page) -> None:
 
 
 def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
+    preview_reads: list[str] = []
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG8sAAAAASUVORK5CYII="
+    )
+
+    def preview(route: Route) -> None:
+        preview_reads.append(route.request.url)
+        route.fulfill(content_type="image/png", body=tiny_png)
+
+    page.route("**/v1/instances/*/items/mail-a/revisions/*/preview", preview)
     page.goto(origin)
     if native:
         expect(page.get_by_role("heading", name="Connect", exact=True)).to_be_visible()
@@ -50,7 +60,9 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     expect(page.get_by_role("heading", name="Mail & scans", exact=True)).to_be_visible()
     expect(page.locator(".mail-card")).to_have_count(1)
     expect(page.locator(".mail-card")).to_contain_text("<img src=x onerror=alert(1)>")
-    expect(page.locator(".mail-card img")).to_have_count(0)
+    scan = page.get_by_role("img", name="First page of mail scan")
+    expect(scan).to_have_js_property("naturalWidth", 1)
+    expect(page.locator(".item-content img")).to_have_count(0)
     card_hover(page)
     envelopes: list[Route] = []
     page.route(
@@ -61,8 +73,8 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     expect(page.get_by_role("dialog")).to_be_visible()
     expect(page.get_by_role("dialog")).to_contain_text("<img src=x onerror=alert(1)>")
     image = page.get_by_role("img", name="Envelope scan", exact=True)
-    expect(image).to_be_visible()
-    box = image.bounding_box()
+    expect(page.locator(".envelope")).to_have_attribute("aria-busy", "true")
+    box = page.locator(".envelope").bounding_box()
     assert box is not None and box["width"] > 300 and box["height"] > 150
     assert len(envelopes) == 1
     envelopes[0].fulfill(
@@ -105,6 +117,7 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     pending[0].continue_()
     expect(page.locator("#items")).to_have_attribute("aria-busy", "false")
     page.unroute("**/v1/inbox?**")
+    assert len(preview_reads) == 1
     page.get_by_label("Sender or summary", exact=True).fill("not-present")
     page.get_by_role("button", name="Search", exact=True).click()
     expect(page.locator(".mail-card")).to_have_count(0)
@@ -634,6 +647,7 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
             def connected(route: Route) -> None:
                 response = route.fetch()
                 body = response.json()
+                body["utility_review"] = True
                 for row in body["items"]:
                     row.update(
                         property_review="suggested",
@@ -660,6 +674,12 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
             system = context.request.get(ingress + "v1/system").json()
             target = f"/property-mail-review/{system['binding']['instance_id']}/mail-a"
             expect(link).to_have_attribute("href", target)
+            utility = page.get_by_role("link", name="Review in Utilities", exact=True)
+            utility_target = (
+                f"/utilities-mail-review/{system['binding']['instance_id']}/mail-a"
+            )
+            expect(utility).to_have_attribute("href", utility_target)
+            expect(utility).to_be_visible()
             footer = page.get_by_role("group", name="Scan documents")
             bounds = footer.bounding_box()
             assert (
@@ -671,8 +691,20 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
                 "**/property-mail-review/**",
                 lambda route: route.fulfill(body="Fictional Property receiver"),
             )
-            link.click()
-            expect(page).to_have_url(urlsplit(ingress)._replace(path=target).geturl())
+            page.route(
+                "**/utilities-mail-review/**",
+                lambda route: route.fulfill(body="Fictional Utilities receiver"),
+            )
+            if name == "tablet":
+                utility.click()
+                expect(page).to_have_url(
+                    urlsplit(ingress)._replace(path=utility_target).geturl()
+                )
+            else:
+                link.click()
+                expect(page).to_have_url(
+                    urlsplit(ingress)._replace(path=target).geturl()
+                )
 
 
 def main() -> None:

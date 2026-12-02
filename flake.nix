@@ -108,6 +108,7 @@
           cmake
           pkg-config
           sqlite
+          poppler-utils
           jq
           actionlint
           shellcheck

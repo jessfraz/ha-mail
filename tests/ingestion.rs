@@ -761,3 +761,87 @@ async fn unchanged_pending_scans_back_off_between_full_sweeps() {
     task.await.unwrap().unwrap();
     store.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn utility_reviews_follow_completed_scan_revisions_and_survive_restart() {
+    use ha_mail::models::UtilityDecision;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("mail.sqlite");
+    let store = Store::open(&db, Environment::Sandbox, Some("location-a"))
+        .await
+        .unwrap();
+    let mut historical = support::item("old", "location-a", Some("completed"))
+        .snapshot(990)
+        .unwrap();
+    historical.has_ocr = true;
+    store
+        .ingest_page("location-a", &[historical.clone()], true, None, true)
+        .await
+        .unwrap();
+    historical.read_at = Some("2026-03-01T12:00:00Z".into());
+    store
+        .update_pending_items("location-a", &[historical])
+        .await
+        .unwrap();
+    assert!(store.utility_candidates().await.unwrap().is_empty());
+    let mut mail = support::item("paper", "location-a", Some("processing"))
+        .snapshot(1000)
+        .unwrap();
+    mail.has_ocr = true;
+    store
+        .update_pending_items("location-a", &[mail.clone()])
+        .await
+        .unwrap();
+    assert!(store.utility_candidates().await.unwrap().is_empty());
+    mail.scan_status = "completed".into();
+    store
+        .update_pending_items("location-a", &[mail.clone()])
+        .await
+        .unwrap();
+    let pending = store.utility_candidates().await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].item_id, "paper");
+    let revision = pending[0].revision;
+    store
+        .finish_utility("paper", revision, UtilityDecision::Retry)
+        .await
+        .unwrap();
+    assert!(store.utility_candidates().await.unwrap().is_empty());
+    assert!(store.utility_pending("paper", revision).await.unwrap());
+    mail.summary = Some("New document".into());
+    store
+        .update_pending_items("location-a", &[mail.clone()])
+        .await
+        .unwrap();
+    store
+        .finish_utility("paper", revision, UtilityDecision::Imported)
+        .await
+        .unwrap();
+    let pending = store.utility_candidates().await.unwrap();
+    assert_eq!(pending[0].revision, revision + 1);
+    store
+        .finish_utility("paper", revision + 1, UtilityDecision::Duplicate)
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    let store = Store::open(&db, Environment::Sandbox, Some("location-a"))
+        .await
+        .unwrap();
+    store
+        .update_pending_items("location-a", &[mail.clone()])
+        .await
+        .unwrap();
+    assert!(store.utility_candidates().await.unwrap().is_empty());
+    mail.read_at = Some("2026-04-01T12:00:00Z".into());
+    store
+        .update_pending_items("location-a", &[mail.clone()])
+        .await
+        .unwrap();
+    assert!(store.utility_candidates().await.unwrap().is_empty());
+    mail.has_ocr = false;
+    store
+        .update_pending_items("location-a", &[mail])
+        .await
+        .unwrap();
+    assert!(!store.utility_pending("paper", revision + 1).await.unwrap());
+}

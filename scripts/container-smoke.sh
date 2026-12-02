@@ -2,6 +2,7 @@
 set -euo pipefail
 umask 077
 image="${1:?image required}"
+docker run --rm --network none --entrypoint pdftoppm "$image" -v
 version="$(docker run --rm --network none --entrypoint /usr/local/bin/mail "$image" --version)"
 if [ -n "${2:-}" ]; then test "${version##* }" = "$2"; fi
 printf '%s\n' "$version"
