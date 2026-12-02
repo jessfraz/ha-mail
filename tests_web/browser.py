@@ -44,7 +44,7 @@ def card_hover(page: Page) -> None:
 def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     preview_reads: list[str] = []
     tiny_png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG8sAAAAASUVORK5CYII="
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMo75gJAAMSAZmECXFRAAAAAElFTkSuQmCC"
     )
 
     def preview(route: Route) -> None:
@@ -77,12 +77,7 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     box = page.locator(".envelope").bounding_box()
     assert box is not None and box["width"] > 300 and box["height"] > 150
     assert len(envelopes) == 1
-    envelopes[0].fulfill(
-        content_type="image/png",
-        body=base64.b64decode(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG8sAAAAASUVORK5CYII="
-        ),
-    )
+    envelopes[0].fulfill(content_type="image/png", body=tiny_png)
     expect(image).to_have_js_property("naturalWidth", 1)
     page.unroute("**/v1/instances/*/items/mail-a/envelope")
     page.get_by_role("button", name="Download scan PDF", exact=True).click()
