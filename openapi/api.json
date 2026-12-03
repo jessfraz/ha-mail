@@ -45,6 +45,7 @@
         "additionalProperties": false,
         "properties": {
           "last_backup": {
+            "description": "Unix seconds recorded by Supervisor.",
             "format": "int64",
             "nullable": true,
             "type": "integer"
@@ -425,6 +426,10 @@
         ],
         "type": "object"
       },
+      "MailItemId": {
+        "pattern": "^[A-Za-z0-9_-]{1,200}$",
+        "type": "string"
+      },
       "Ocr": {
         "additionalProperties": false,
         "properties": {
@@ -559,6 +564,12 @@
           "integration"
         ],
         "type": "string"
+      },
+      "ScanRevision": {
+        "description": "Mail stores revisions as positive signed SQLite integers.",
+        "format": "int64",
+        "minimum": 1,
+        "type": "integer"
       },
       "SelectLocation": {
         "additionalProperties": false,
@@ -705,11 +716,10 @@
       "UtilityCandidate": {
         "properties": {
           "item_id": {
-            "type": "string"
+            "$ref": "#/components/schemas/MailItemId"
           },
           "revision": {
-            "format": "int64",
-            "type": "integer"
+            "$ref": "#/components/schemas/ScanRevision"
           },
           "sender": {
             "type": "string"
@@ -761,7 +771,7 @@
   "info": {
     "description": "Location-bound physical mail snapshots, documents, and GET-only synchronization. Stable credentials remain server-side. Physical mail actions are not implemented.",
     "title": "Mail API",
-    "version": "0.1.15"
+    "version": "0.1.16"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -1492,7 +1502,7 @@
             "name": "id",
             "required": true,
             "schema": {
-              "type": "string"
+              "$ref": "#/components/schemas/MailItemId"
             }
           },
           {
@@ -1509,8 +1519,7 @@
             "name": "revision",
             "required": true,
             "schema": {
-              "format": "int64",
-              "type": "integer"
+              "$ref": "#/components/schemas/ScanRevision"
             }
           }
         ],
@@ -1555,7 +1564,7 @@
             "name": "id",
             "required": true,
             "schema": {
-              "type": "string"
+              "$ref": "#/components/schemas/MailItemId"
             }
           },
           {
@@ -1572,8 +1581,7 @@
             "name": "revision",
             "required": true,
             "schema": {
-              "format": "int64",
-              "type": "integer"
+              "$ref": "#/components/schemas/ScanRevision"
             }
           }
         ],
@@ -1601,7 +1609,7 @@
             "name": "id",
             "required": true,
             "schema": {
-              "type": "string"
+              "$ref": "#/components/schemas/MailItemId"
             }
           },
           {
@@ -1618,8 +1626,7 @@
             "name": "revision",
             "required": true,
             "schema": {
-              "format": "int64",
-              "type": "integer"
+              "$ref": "#/components/schemas/ScanRevision"
             }
           }
         ],
@@ -1711,7 +1718,7 @@
             "name": "id",
             "required": true,
             "schema": {
-              "type": "string"
+              "$ref": "#/components/schemas/MailItemId"
             }
           },
           {
@@ -1728,8 +1735,7 @@
             "name": "revision",
             "required": true,
             "schema": {
-              "format": "int64",
-              "type": "integer"
+              "$ref": "#/components/schemas/ScanRevision"
             }
           }
         ],
@@ -1768,7 +1774,7 @@
             "name": "id",
             "required": true,
             "schema": {
-              "type": "string"
+              "$ref": "#/components/schemas/MailItemId"
             }
           },
           {
@@ -1785,8 +1791,7 @@
             "name": "revision",
             "required": true,
             "schema": {
-              "format": "int64",
-              "type": "integer"
+              "$ref": "#/components/schemas/ScanRevision"
             }
           }
         ],
@@ -1831,7 +1836,7 @@
             "name": "id",
             "required": true,
             "schema": {
-              "type": "string"
+              "$ref": "#/components/schemas/MailItemId"
             }
           },
           {
@@ -1848,8 +1853,7 @@
             "name": "revision",
             "required": true,
             "schema": {
-              "format": "int64",
-              "type": "integer"
+              "$ref": "#/components/schemas/ScanRevision"
             }
           }
         ],

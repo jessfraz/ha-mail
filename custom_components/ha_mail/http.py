@@ -72,7 +72,7 @@ async def _read_scan(
         raise web.HTTPForbidden
     if not re.fullmatch(_UUID, instance_id) or not re.fullmatch(_ID, item_id):
         raise web.HTTPNotFound
-    if type(revision) is not int or revision <= 0:
+    if type(revision) is not int or not 0 < revision < 2**63:
         raise web.HTTPBadRequest
     coordinator = loaded_coordinator(hass)
     if coordinator is None:

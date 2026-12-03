@@ -1,25 +1,11 @@
+use ha_app_kit_runtime::installation::heartbeat_is_current;
+pub use ha_app_kit_runtime::installation::{BackupReport, BackupStatus};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 use time::OffsetDateTime;
 use tokio::sync::RwLock;
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum BackupStatus {
-    Complete,
-    AppOnly,
-    Missing,
-    Outdated,
-    #[default]
-    Unavailable,
-    Standalone,
-}
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct BackupReport {
-    pub status: BackupStatus,
-    pub last_backup: Option<i64>,
-}
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PresenceReport {
@@ -42,21 +28,12 @@ pub struct InstallationReport {
     pub backup: BackupReport,
 }
 struct Presence {
-    at: i64,
+    received_at: Instant,
     backup: BackupReport,
     owner_id: Option<String>,
     property_review: bool,
     utility_review: bool,
 }
-impl Presence {
-    fn is_current(&self) -> bool {
-        OffsetDateTime::now_utc()
-            .unix_timestamp()
-            .saturating_sub(self.at)
-            < 180
-    }
-}
-
 #[derive(Default)]
 pub struct Installation {
     presence: RwLock<Option<Presence>>,
@@ -64,7 +41,9 @@ pub struct Installation {
 impl Installation {
     pub async fn report(&self) -> InstallationReport {
         let presence = self.presence.read().await;
-        let current = presence.as_ref().filter(|presence| presence.is_current());
+        let current = presence
+            .as_ref()
+            .filter(|presence| heartbeat_is_current(presence.received_at));
         InstallationReport {
             version: env!("CARGO_PKG_VERSION").into(),
             integration_connected: current.is_some(),
@@ -77,7 +56,7 @@ impl Installation {
     }
     pub async fn is_owner(&self, id: &str) -> bool {
         self.presence.read().await.as_ref().is_some_and(|presence| {
-            presence.is_current() && presence.owner_id.as_deref() == Some(id)
+            heartbeat_is_current(presence.received_at) && presence.owner_id.as_deref() == Some(id)
         })
     }
     pub async fn record(&self, report: PresenceReport) -> Result<(), crate::error::Error> {
@@ -95,7 +74,7 @@ impl Installation {
             return Err(crate::error::Error::Invalid("invalid integration report"));
         }
         *self.presence.write().await = Some(Presence {
-            at: OffsetDateTime::now_utc().unix_timestamp(),
+            received_at: Instant::now(),
             backup: report.backup,
             owner_id: report.owner_id,
             property_review: report.property_review,
@@ -108,6 +87,7 @@ impl Installation {
 #[cfg(test)]
 mod tests {
     use crate::installation::{BackupReport, Installation, Presence, PresenceReport};
+    use std::time::{Duration, Instant};
     use time::OffsetDateTime;
 
     #[tokio::test]
@@ -128,7 +108,7 @@ mod tests {
         assert!(installation.report().await.property_review);
         assert!(!installation.is_owner("example-admin").await);
         *installation.presence.write().await = Some(Presence {
-            at: OffsetDateTime::now_utc().unix_timestamp() - 180,
+            received_at: Instant::now() - Duration::from_secs(180),
             backup: BackupReport::default(),
             owner_id: Some("example-owner".into()),
             property_review: true,

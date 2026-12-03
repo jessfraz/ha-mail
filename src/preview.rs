@@ -848,33 +848,50 @@ mod tests {
         key.revision = 1;
         assert!(disk.load(&key).await.is_none());
 
-        let expire = |path: &Path| {
+        let age = |path: &Path, modified| {
             File::options()
                 .write(true)
                 .open(path)
                 .unwrap()
-                .set_times(
-                    FileTimes::new()
-                        .set_modified(SystemTime::now() - disk::DISK_TTL - Duration::from_secs(1)),
-                )
+                .set_times(FileTimes::new().set_modified(modified))
                 .unwrap()
         };
         let expired_while_stopped = &paths[0];
         drop(previews);
-        expire(expired_while_stopped);
+        let deadline = SystemTime::now() + Duration::from_secs(1);
+        let expired_while_idle = &paths[1];
+        age(expired_while_idle, deadline - disk::DISK_TTL);
+        age(expired_while_stopped, SystemTime::now() - disk::DISK_TTL);
         std::fs::write(cache.join(".pending"), &*jpeg).unwrap();
         let _restarted = Previews::open(&db).await;
         assert!(!expired_while_stopped.exists());
         assert!(!cache.join(".pending").exists());
 
-        let expired_while_idle = &paths[1];
-        expire(expired_while_idle);
+        assert!(expired_while_idle.exists());
+        let externally_aged = &paths[2];
+        age(externally_aged, SystemTime::now() - disk::DISK_TTL);
+        tokio::time::sleep(
+            deadline
+                .duration_since(SystemTime::now())
+                .unwrap_or_default(),
+        )
+        .await;
         tokio::task::yield_now().await;
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(31)).await;
         tokio::time::resume();
         tokio::time::timeout(Duration::from_secs(1), async {
             while expired_while_idle.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(disk::RECONCILE_INTERVAL).await;
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while externally_aged.exists() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })

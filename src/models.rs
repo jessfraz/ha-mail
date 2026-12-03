@@ -122,15 +122,18 @@ pub struct Page<T> {
 
 #[derive(Serialize, JsonSchema, sqlx::FromRow)]
 pub struct UtilityCandidate {
-    pub item_id: String,
-    pub revision: i64,
+    #[sqlx(try_from = "String")]
+    pub item_id: ha_mail_reference::MailItemId,
+    #[sqlx(try_from = "i64")]
+    pub revision: ha_mail_reference::ScanRevision,
     pub sender: String,
     pub summary: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
 pub struct UtilityQueue {
-    pub instance_id: Option<uuid::Uuid>,
+    #[schemars(with = "Option<uuid::Uuid>")]
+    pub instance_id: Option<uuid::NonNilUuid>,
     pub items: Vec<UtilityCandidate>,
 }
 
@@ -251,9 +254,5 @@ pub struct Ocr {
 }
 
 pub fn valid_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 200
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    ha_mail_reference::MailItemId::is_valid(value)
 }

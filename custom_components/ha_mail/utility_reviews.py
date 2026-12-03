@@ -98,7 +98,7 @@ class UtilityReviews:
             not isinstance(item_id, str)
             or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", item_id)
             or type(revision) is not int
-            or revision < 1
+            or not 0 < revision < 2**63
             or not isinstance(sender, str)
             or not (summary is None or isinstance(summary, str))
         ):
