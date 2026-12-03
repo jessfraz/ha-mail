@@ -32,7 +32,7 @@ let locationController = null;
 let locationsRequested = false;
 let bindingLocation = null;
 let loadedPages = 1;
-let appliedFilters = null;
+let appliedSearch = "";
 const itemCards = new Map();
 const previews = createImageLoader();
 const envelopes = createImageLoader();
@@ -468,7 +468,7 @@ function renderItem(item) {
 }
 function readFilters() {
   const query = new URLSearchParams({ archived: String(element("archived").checked) });
-  if (element("search").value) query.set("query", element("search").value);
+  if (appliedSearch) query.set("query", appliedSearch);
   if (element("scan-status").value) query.set("status", element("scan-status").value);
   if (element("unread").checked) query.set("unread", "true");
   return query.toString();
@@ -479,9 +479,12 @@ function renderEmpty() {
   const waiting = !syncState?.initial_sync_complete && itemCards.size === 0;
   element("counts").hidden = waiting;
   element("filters").hidden = waiting;
-  const title = !systemState?.binding ? "Choose your mailbox" : !syncState?.initial_sync_complete ? "Getting your mail" : "No mail here";
-  const description = !systemState?.binding ? "Choose a Stable location in Settings to get started." : !syncState?.initial_sync_complete ? "Mail will appear automatically as the first sync completes." : "No mail matches these filters.";
-  empty.replaceChildren(text("h2", title), text("p", description, "muted"));
+  const filtered = appliedSearch || element("scan-status").value || element("unread").checked || element("archived").checked;
+  const title = !systemState?.binding ? "Choose your mailbox" : !syncState?.initial_sync_complete ? "Getting your mail" : filtered ? "No matching mail" : "No mail here";
+  const description = !systemState?.binding ? "Choose a Stable location in Settings to get started." : !syncState?.initial_sync_complete ? "Mail will appear automatically as the first sync completes." : filtered ? "No mail matches these filters." : "New mail will appear here.";
+  element("empty-title").textContent = title;
+  element("empty-description").textContent = description;
+  element("clear-filters").hidden = waiting || !systemState?.binding || !filtered;
 }
 async function loadMail(append = false, background = false) {
   if (loading && (append || background)) return;
@@ -490,8 +493,7 @@ async function loadMail(append = false, background = false) {
   listController = controller;
   const timeout = setTimeout(() => controller.abort(new DOMException("Mail could not be refreshed.", "TimeoutError")), 20000);
   loading = true; element("load-more").disabled = true;
-  const filters = appliedFilters ?? readFilters();
-  appliedFilters ??= filters;
+  const filters = readFilters();
   const pages = append ? 1 : background ? loadedPages : 1;
   try {
     if (!background) element("items").setAttribute("aria-busy", "true");
@@ -668,7 +670,20 @@ function refresh(background = false, retryLocations = false) {
   return refreshPromise;
 }
 element("login").addEventListener("submit", (event) => { event.preventDefault(); token = element("token").value; element("token").value = ""; action(() => refresh()); });
-element("filters").addEventListener("submit", (event) => { event.preventDefault(); appliedFilters = readFilters(); action(() => loadMail()); });
+element("filters").addEventListener("submit", (event) => {
+  event.preventDefault();
+  appliedSearch = element("search").value;
+  action(() => loadMail());
+});
+for (const id of ["scan-status", "unread", "archived"]) {
+  element(id).addEventListener("change", () => action(() => loadMail()));
+}
+element("clear-filters").addEventListener("click", () => {
+  element("filters").reset();
+  appliedSearch = "";
+  element("search").focus();
+  action(() => loadMail());
+});
 element("refresh").addEventListener("click", () => action(() => refresh(true, true)));
 element("load-more").addEventListener("click", () => action(() => loadMail(true)));
 for (const [link, route] of [[element("mail-tab"), inboxRoute], [element("settings-tab"), settingsRoute], [document.querySelector(".wordmark"), inboxRoute]]) {
