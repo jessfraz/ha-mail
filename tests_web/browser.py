@@ -497,7 +497,9 @@ def automatic_sync(origin: str) -> None:
             with page.expect_request("**/v1/summary", timeout=5000):
                 page.clock.fast_forward(31000)
             page.get_by_role("button", name="Use this mailbox", exact=True).click()
+            expect(page.locator("#location-form")).to_be_hidden()
             page.get_by_role("link", name="Mail", exact=True).click()
+            expect(page.get_by_role("heading", name="Mail & scans")).to_be_visible()
             # No Sync now or Refresh gesture: the worker and read-only UI do both jobs.
             expect(page.locator(".mail-card")).to_have_count(50, timeout=12000)
             expect(page.locator("#mail-sync-status")).to_contain_text("Up to date")
