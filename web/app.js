@@ -254,7 +254,7 @@ function mountScan(container, actions, { path, signal, thumbnail, quiet }) {
   const download = text("button", "Download scan PDF", quiet ? "quiet" : "");
   download.type = "button";
   actions.append(download);
-  container.append(original);
+  container.prepend(original);
 
   const pdf = createPdfDocument(signal, async (owner) => {
     const requestSignal = AbortSignal.any([owner, AbortSignal.timeout(35000)]);
@@ -417,7 +417,12 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
   if (inHomeAssistant && utilityReview && item.has_pdf && item.scan_status === "completed") {
     actions.append(reviewAction("utilities", instance, id));
   }
-  if (!element("detail").open) element("detail").showModal();
+  const dialog = element("detail");
+  if (!dialog.open) {
+    dialog.showModal();
+    dialog.scrollTop = 0;
+    dialog.querySelector(".dialog-body").scrollTop = 0;
+  }
 }
 function updatePreview(entry, item, instance) {
   const path = instance && item.scan_status === "completed" && item.has_pdf

@@ -42,7 +42,7 @@ dialog { width: min(720px, calc(100% - 32px)); max-height: calc(100dvh - 32px); 
 .dialog-heading h2 { overflow-wrap: anywhere; }
 #detail-content > .item-badges { margin: 0 0 16px; }
 #detail-content > h3 { margin: 24px 0 8px; }
-.scan-document { margin: 24px 0 0; }
+.scan-document { margin: 0 0 24px; }
 .scan-document h3 { margin: 0 0 12px; }
 .scan-document [role="status"] { margin: 8px 0; }
 .scan-document [role="status"]:empty { display: none; }
@@ -76,6 +76,12 @@ dialog { width: min(720px, calc(100% - 32px)); max-height: calc(100dvh - 32px); 
 .storage-note p { margin: 8px 0 0; color: var(--muted); }
 .storage-note .storage-time { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
 .storage-note.attention { border-color: var(--warning); background: var(--warning-soft); }
+@media (max-width: 480px), (max-height: 420px) {
+  #detail[open] { display: block; overflow-y: auto; overscroll-behavior: contain; }
+  #detail .dialog-heading { position: sticky; top: 0; z-index: 1; padding: 8px 16px; background: var(--paper); }
+  #detail .dialog-body { overflow: visible; padding: 12px 16px 16px; }
+  #detail .document-actions { padding: 12px 16px; }
+}
 @media (prefers-color-scheme: dark) { .wordmark img { filter: invert(1); } }
 @media (max-width: 620px) {
   .page-heading { flex-direction: column; align-items: flex-start; gap: 16px; }

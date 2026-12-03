@@ -1,6 +1,6 @@
 [package]
 name = "ha-mail"
-version = "0.1.17"
+version = "0.1.18"
 edition = "2024"
 license = "MIT"
 description = "A location-bound physical mailbox for Home Assistant"
@@ -20,9 +20,9 @@ path = "src/bin/ha-mail.rs"
 
 [dependencies]
 ha-mail-reference = { path = "crates/mail-reference" }
-ha-app-kit-runtime = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.17", features = ["installation"] }
-ha-app-ui = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.17" }
-ha-app-kit-ha = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.17" }
+ha-app-kit-runtime = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.18", features = ["installation"] }
+ha-app-ui = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.18" }
+ha-app-kit-ha = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.18" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
 dropshot = "0.18"
@@ -43,7 +43,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-
 uuid = { version = "1", features = ["serde", "v7"] }
 
 [build-dependencies]
-ha-app-ui = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.17" }
+ha-app-ui = { git = "https://github.com/jessfraz/ha-app-kit", tag = "v0.1.18" }
 
 [dev-dependencies]
 tempfile = "3"
