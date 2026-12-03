@@ -3,15 +3,12 @@
 import json
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, ClientTimeout
 
+from ._app_kit.origin import InvalidBackendURL as InvalidBackendURL
+from ._app_kit.origin import normalize_backend_url as normalize_backend_url
 from .const import MAX_DOCUMENT_BYTES, MAX_RESPONSE_BYTES, REQUEST_TIMEOUT_SECONDS
-
-
-class InvalidBackendURL(ValueError):
-    """The backend must be an HTTP origin without embedded credentials."""
 
 
 class ResponseTooLarge(ValueError):
@@ -36,29 +33,6 @@ class Actor:
         if self.admin:
             result["X-Mail-User-Is-Admin"] = "1"
         return result
-
-
-def normalize_backend_url(value: str) -> str:
-    """Accept one explicit origin; requests never select a destination."""
-    try:
-        parsed = urlsplit(value)
-        port = parsed.port
-    except ValueError as err:
-        raise InvalidBackendURL from err
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.path not in {"", "/"}
-        or parsed.query
-        or parsed.fragment
-        or any(character.isspace() for character in value)
-        or "\\" in value
-        or port == 0
-    ):
-        raise InvalidBackendURL
-    return value.rstrip("/")
 
 
 @dataclass(frozen=True, slots=True)
