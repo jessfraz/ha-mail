@@ -800,8 +800,8 @@ async fn utility_reviews_follow_completed_scan_revisions_and_survive_restart() {
         .unwrap();
     let pending = store.utility_candidates().await.unwrap();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].item_id, "paper");
-    let revision = pending[0].revision;
+    assert_eq!(pending[0].item_id.as_str(), "paper");
+    let revision = pending[0].revision.get();
     store
         .finish_utility("paper", revision, UtilityDecision::Retry)
         .await
@@ -818,7 +818,7 @@ async fn utility_reviews_follow_completed_scan_revisions_and_survive_restart() {
         .await
         .unwrap();
     let pending = store.utility_candidates().await.unwrap();
-    assert_eq!(pending[0].revision, revision + 1);
+    assert_eq!(pending[0].revision.get(), revision + 1);
     store
         .finish_utility("paper", revision + 1, UtilityDecision::Duplicate)
         .await

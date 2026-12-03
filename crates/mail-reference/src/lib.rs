@@ -5,12 +5,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::{NonNilUuid, Uuid};
 
-/// A reference minted by a bound mailbox. Consumers own their persisted review IDs.
+/// Identifies a scan at a specific mailbox revision. New references require a
+/// non-nil UUID. Property uses the UUID specialization for its older evidence format.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ScanReference {
+#[schemars(rename = "ScanReference", bound = "")]
+pub struct ScanReference<Mailbox: Into<Uuid> = NonNilUuid> {
     #[schemars(with = "Uuid")]
-    pub instance_id: NonNilUuid,
+    pub instance_id: Mailbox,
     pub item_id: MailItemId,
     pub revision: ScanRevision,
 }
