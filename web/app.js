@@ -1,5 +1,5 @@
 import { shell } from "./shell.js";
-import { createAppNavigation, createImageLoader, dismissOnBackdrop, homeAssistantReviewHost, isPlainNavigationClick, setButtonBusy, setNotice } from "./app-kit.js";
+import { createAppNavigation, createImageLoader, dismissOnBackdrop, homeAssistantReviewHost, isPlainNavigationClick, setButtonBusy, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 
 const element = (id) => {
   const node = document.getElementById(id);
