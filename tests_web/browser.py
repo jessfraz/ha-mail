@@ -952,15 +952,20 @@ def connected_reviews(route: Route) -> None:
     response = route.fetch()
     body = response.json()
     body["utility_review"] = True
-    for row in body["items"]:
-        row.update(
-            property_review="suggested",
-            sender="Example County Office",
-            summary="Supplemental tax bill enclosed.",
-            has_envelope=False,
-            clear_at=None,
-        )
-    route.fulfill(response=response, json=body)
+    if route.request.url.endswith("/version"):
+        body["property_review"] = True
+    else:
+        for row in body["items"]:
+            row.update(
+                property_review="suggested",
+                sender="Example County Office",
+                summary="Supplemental tax bill enclosed.",
+                has_envelope=False,
+                clear_at=None,
+            )
+    headers = response.headers
+    headers["x-mail-inbox-version"] += ".connected-reviews"
+    route.fulfill(response=response, headers=headers, json=body)
 
 
 def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> None:
@@ -985,7 +990,7 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
             page.get_by_role("button", name="Close mail details", exact=True).click()
 
             # The coordinator's short-lived presence enables the optional panel.
-            page.route("**/v1/inbox?**", connected_reviews)
+            page.route("**/v1/inbox**", connected_reviews)
             # Card open must not wait on a second metadata round trip.
             page.route("**/v1/instances/*/items/mail-a", lambda route: route.abort())
             page.get_by_role("button", name="Refresh", exact=True).click()
@@ -1065,7 +1070,7 @@ def exercise_sidebar(page: Page, origin: str) -> None:
 
 
 def review_from_sidebar(page: Page, origin: str) -> None:
-    page.route("**/v1/inbox?**", connected_reviews)
+    page.route("**/v1/inbox**", connected_reviews)
     page.route(
         "**/v1/instances/*/items/mail-a/revisions/1/pdf",
         lambda route: route.fulfill(
@@ -1221,11 +1226,14 @@ def main() -> None:
                 response = connection.getresponse()
                 payload = response.read()
                 self.send_response(response.status)
+                # Forward application headers as Home Assistant ingress does.
                 for key, value in response.getheaders():
-                    if key.lower() in {
-                        "content-type",
-                        "content-security-policy",
-                        "cache-control",
+                    if key.lower() not in {
+                        "connection",
+                        "content-length",
+                        "date",
+                        "server",
+                        "transfer-encoding",
                     }:
                         self.send_header(key, value)
                 self.send_header("Content-Length", str(len(payload)))
