@@ -254,7 +254,7 @@ function mountScan(container, actions, { path, signal, thumbnail, quiet }) {
   const download = text("button", "Download scan PDF", quiet ? "quiet" : "");
   download.type = "button";
   actions.append(download);
-  container.append(original);
+  container.prepend(original);
 
   const pdf = createPdfDocument(signal, async (owner) => {
     const requestSignal = AbortSignal.any([owner, AbortSignal.timeout(35000)]);

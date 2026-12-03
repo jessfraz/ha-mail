@@ -882,7 +882,7 @@ source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.17#364ab201235e015
 
 [[package]]
 name = "ha-mail"
-version = "0.1.17"
+version = "0.1.18"
 dependencies = [
  "anyhow",
  "clap",

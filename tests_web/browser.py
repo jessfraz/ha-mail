@@ -1005,6 +1005,12 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
 
             # The coordinator's short-lived presence enables the optional panel.
             page.route("**/v1/inbox**", connected_reviews)
+            page.route(
+                "**/v1/instances/*/items/mail-a/revisions/1/pdf",
+                lambda route: route.fulfill(
+                    content_type="application/pdf", body=original_pdf()
+                ),
+            )
             # Card open must not wait on a second metadata round trip.
             page.route("**/v1/instances/*/items/mail-a", lambda route: route.abort())
             page.get_by_role("button", name="Refresh", exact=True).click()
@@ -1027,10 +1033,40 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
             expect(utility).to_have_attribute("href", utility_target)
             expect(utility).to_be_visible()
             footer = page.get_by_role("group", name="Scan documents")
-            bounds = footer.bounding_box()
-            assert (
-                bounds and 0 <= bounds["y"] and bounds["y"] + bounds["height"] <= height
-            )
+            if name == "phone":
+                pdf = page.locator('iframe[title="Original mail scan PDF"]')
+                expect(pdf).to_have_attribute("src", re.compile("^blob:"))
+                for viewport in [
+                    ViewportSize(width=568, height=264),
+                    ViewportSize(width=320, height=512),
+                ]:
+                    page.set_viewport_size(viewport)
+                    assert pdf.evaluate(
+                        """frame => {
+                            const box = frame.getBoundingClientRect();
+                            const x = box.left + box.width / 2;
+                            const y = Math.max(0, box.top) + 100;
+                            return document.elementFromPoint(x, y) === frame;
+                        }"""
+                    ), "Opening a scan must show at least 100px of the original PDF"
+                    for control in (
+                        footer.get_by_role("button").all()
+                        + footer.get_by_role("link").all()
+                    ):
+                        control.click(trial=True)
+                    page.get_by_role("button", name="Close mail details").click()
+                    page.get_by_role(
+                        "link", name="Example County Office", exact=True
+                    ).click()
+                    expect(pdf).to_have_attribute("src", re.compile("^blob:"))
+                page.set_viewport_size({"width": width, "height": height})
+            elif height > 420:
+                bounds = footer.bounding_box()
+                assert (
+                    bounds
+                    and 0 <= bounds["y"]
+                    and bounds["y"] + bounds["height"] <= height
+                )
             if captures:
                 page.screenshot(path=str(captures / f"review-{name}.png"))
             page.route(
