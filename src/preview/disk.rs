@@ -13,6 +13,7 @@ use crate::preview::{MAX_JPEG, ScanKey, valid_jpeg};
 
 pub(super) const DISK_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub(super) const DISK_ENTRIES: usize = 512;
+pub(super) const RECONCILE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const DISK_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
@@ -26,6 +27,7 @@ pub(super) struct Disk(Arc<Mutex<Option<Directory>>>);
 
 struct Directory {
     path: PathBuf,
+    reconcile_at: tokio::time::Instant,
     images: Option<HashMap<String, Image>>,
 }
 
@@ -35,20 +37,21 @@ impl Disk {
         path.push(".previews");
         Self(Arc::new(Mutex::new(Some(Directory {
             path: path.into(),
+            reconcile_at: tokio::time::Instant::now(),
             images: None,
         }))))
     }
 
     pub(super) async fn prune(&self) {
-        self.run(Directory::refresh).await;
+        let now = tokio::time::Instant::now();
+        self.run(move |directory| directory.prune(now)).await;
     }
 
     pub(super) async fn load(&self, key: &ScanKey) -> Option<(Vec<u8>, Duration)> {
         let name = filename(key);
         self.run(move |directory| {
             let path = directory.path.join(&name);
-            let Some((_, remaining)) = fresh(&path) else {
-                directory.remove(&name)?;
+            let Some((_, remaining)) = directory.check(&name)? else {
                 return Ok(None);
             };
             let mut bytes = Vec::new();
@@ -68,7 +71,7 @@ impl Disk {
 
     pub(super) async fn contains(&self, key: &ScanKey) -> bool {
         let name = filename(key);
-        self.run(move |directory| Ok(fresh(&directory.path.join(name)).is_some()))
+        self.run(move |directory| Ok(directory.check(&name)?.is_some()))
             .await
             .unwrap_or(false)
     }
@@ -151,6 +154,43 @@ impl Disk {
 }
 
 impl Directory {
+    fn check(&mut self, name: &str) -> io::Result<Option<(Image, Duration)>> {
+        let image = fresh(&self.path.join(name));
+        if image.is_none() {
+            self.remove(name)?;
+        }
+        Ok(image)
+    }
+
+    fn prune(&mut self, now: tokio::time::Instant) -> io::Result<()> {
+        let Some(images) = self.images.as_mut().filter(|_| now < self.reconcile_at) else {
+            self.refresh()?;
+            self.reconcile_at = now + RECONCILE_INTERVAL;
+            return Ok(());
+        };
+        let now = SystemTime::now();
+        // This process owns cache writes. Only entries whose recorded expiry
+        // has arrived need filesystem I/O between full reconciliations.
+        let due: Vec<_> = images
+            .iter()
+            .filter(|(_, image)| {
+                !now.duration_since(image.written)
+                    .is_ok_and(|age| age < DISK_TTL)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in due {
+            let path = self.path.join(&name);
+            if let Some((image, _)) = fresh(&path) {
+                images.insert(name, image);
+            } else {
+                unlink(&path)?;
+                images.remove(&name);
+            }
+        }
+        Ok(())
+    }
+
     fn refresh(&mut self) -> io::Result<()> {
         self.images = None;
         let mut images = HashMap::new();
@@ -254,6 +294,32 @@ fn fresh(path: &Path) -> Option<(Image, Duration)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn presence_check_removes_expired_thumbnail_before_the_next_sweep() {
+        let directory = tempfile::tempdir().unwrap();
+        let disk = Disk::beside(&directory.path().join("mail.sqlite3"));
+        disk.prune().await;
+        let key = ScanKey {
+            instance: uuid::Uuid::now_v7(),
+            item: "example".into(),
+            revision: 1,
+        };
+        disk.save(&key, Arc::new(vec![0xff, 0xd8, 0xff, 0xff, 0xd9]))
+            .await;
+        let file = directory
+            .path()
+            .join("mail.sqlite3.previews")
+            .join(filename(&key));
+        File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(SystemTime::now() - DISK_TTL))
+            .unwrap();
+        assert!(!disk.contains(&key).await);
+        assert!(!file.exists());
+    }
 
     #[tokio::test]
     async fn byte_limit_evicts_before_the_file_count_limit() {

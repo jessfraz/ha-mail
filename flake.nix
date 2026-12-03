@@ -54,6 +54,7 @@
             ./build.rs
             ./Cargo.lock
             ./src
+            ./crates
             ./migrations
             ./web
             ./mail

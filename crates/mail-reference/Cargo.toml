@@ -1,0 +1,11 @@
+[package]
+name = "ha-mail-reference"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "The identity of a revision of a Home Assistant Mail scan"
+
+[dependencies]
+schemars = { version = "0.8", features = ["uuid1"] }
+serde = { version = "1", features = ["derive"] }
+uuid = { version = "1.29.3", features = ["serde"] }

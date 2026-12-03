@@ -180,8 +180,8 @@ struct ScopedItemPath {
 #[derive(Deserialize, JsonSchema)]
 struct RevisionPath {
     instance: uuid::Uuid,
-    id: String,
-    revision: i64,
+    id: ha_mail_reference::MailItemId,
+    revision: ha_mail_reference::ScanRevision,
 }
 #[derive(Deserialize, JsonSchema)]
 struct OperationPath {
@@ -440,8 +440,8 @@ impl From<&RevisionPath> for ScanKey {
     fn from(path: &RevisionPath) -> Self {
         Self {
             instance: path.instance,
-            item: path.id.clone(),
-            revision: path.revision,
+            item: path.id.as_str().to_owned(),
+            revision: path.revision.get(),
         }
     }
 }
@@ -725,7 +725,12 @@ async fn utility_queue(
     integration(&request)?;
     let store = &request.context().store;
     Ok(private(crate::models::UtilityQueue {
-        instance_id: store.binding().await?.map(|binding| binding.instance_id),
+        instance_id: store
+            .binding()
+            .await?
+            .map(|binding| uuid::NonNilUuid::try_from(binding.instance_id))
+            .transpose()
+            .map_err(|_| crate::error::Error::Corrupt)?,
         items: store.utility_candidates().await?,
     }))
 }
@@ -734,7 +739,7 @@ async fn queued_scan(context: &Context, path: &RevisionPath) -> Result<(), HttpE
     checked_binding(context, Some(path.instance)).await?;
     if !context
         .store
-        .utility_pending(&path.id, path.revision)
+        .utility_pending(path.id.as_str(), path.revision.get())
         .await?
     {
         return Err(fail(Status::CONFLICT, "scan_not_queued"));
@@ -784,7 +789,7 @@ async fn utility_finish(
     request
         .context()
         .store
-        .finish_utility(&path.id, path.revision, body.into_inner())
+        .finish_utility(path.id.as_str(), path.revision.get(), body.into_inner())
         .await?;
     Ok(HttpResponseUpdatedNoContent())
 }
