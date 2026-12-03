@@ -28,6 +28,30 @@ enum Checkpoint<'a> {
     Complete,
 }
 
+pub struct InboxSnapshot {
+    pub revision: i64,
+    pub instance_id: Option<uuid::Uuid>,
+}
+
+impl InboxSnapshot {
+    async fn read(connection: &mut sqlx::SqliteConnection) -> Result<Self, Error> {
+        let (revision, instance): (i64, Option<String>) = sqlx::query_as(
+            "SELECT s.inbox_revision, b.instance_id
+             FROM sync_state s LEFT JOIN binding b ON b.singleton = s.singleton
+             WHERE s.singleton = 1",
+        )
+        .fetch_one(connection)
+        .await?;
+        Ok(Self {
+            revision,
+            instance_id: instance
+                .map(|id| uuid::Uuid::parse_str(&id))
+                .transpose()
+                .map_err(|_| Error::Corrupt)?,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
@@ -170,9 +194,34 @@ impl Store {
         Ok(serde_json::from_str(&body.ok_or(Error::NotFound)?)?)
     }
     pub async fn list(&self, query: &ListQuery) -> Result<Page<MailItem>, Error> {
+        let mut connection = self.pool.acquire().await?;
+        Self::list_from(&mut connection, query).await
+    }
+
+    pub async fn inbox_snapshot(&self) -> Result<InboxSnapshot, Error> {
+        let mut connection = self.pool.acquire().await?;
+        InboxSnapshot::read(&mut connection).await
+    }
+
+    pub(crate) async fn inbox_page(
+        &self,
+        query: &ListQuery,
+    ) -> Result<(InboxSnapshot, Page<MailItem>), Error> {
+        // Both reads must see the same SQLite snapshot, including an empty last page.
+        let mut transaction = self.pool.begin().await?;
+        let snapshot = InboxSnapshot::read(&mut transaction).await?;
+        let page = Self::list_from(&mut transaction, query).await?;
+        transaction.commit().await?;
+        Ok((snapshot, page))
+    }
+
+    async fn list_from(
+        connection: &mut sqlx::SqliteConnection,
+        query: &ListQuery,
+    ) -> Result<Page<MailItem>, Error> {
         let limit = query.limit.unwrap_or(50);
         let mut sql = list_query(query)?;
-        let rows = sql.build().fetch_all(&self.pool).await?;
+        let rows = sql.build().fetch_all(connection).await?;
         let has_more = rows.len() > limit as usize;
         let mut items = Vec::new();
         let mut last = None;

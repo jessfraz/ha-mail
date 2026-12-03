@@ -274,6 +274,26 @@
         ],
         "type": "object"
       },
+      "InboxVersion": {
+        "properties": {
+          "property_review": {
+            "type": "boolean"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "utility_review": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "property_review",
+          "revision",
+          "utility_review"
+        ],
+        "type": "object"
+      },
       "InstallationReport": {
         "properties": {
           "backup": {
@@ -741,7 +761,7 @@
   "info": {
     "description": "Location-bound physical mail snapshots, documents, and GET-only synchronization. Stable credentials remain server-side. Physical mail actions are not implemented.",
     "title": "Mail API",
-    "version": "0.1.14"
+    "version": "0.1.15"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -1064,6 +1084,55 @@
             "description": "successful operation",
             "headers": {
               "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              },
+              "x-mail-inbox-version": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "mail"
+        ]
+      }
+    },
+    "/v1/inbox/version": {
+      "get": {
+        "operationId": "inbox_version",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxVersion"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              },
+              "x-mail-inbox-version": {
                 "required": true,
                 "schema": {
                   "type": "string"

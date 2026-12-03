@@ -92,7 +92,8 @@ async fn browser_follows_automatic_sync_without_scheduling_provider_requests() {
         stable.clone(),
         Environment::Sandbox,
         &"test-owner".repeat(4),
-    );
+    )
+    .with_integration(&"test-integration".repeat(3));
     let native = api::start("127.0.0.1:0".parse().unwrap(), Arc::new(context)).unwrap();
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let worker_store = store.clone();
@@ -117,13 +118,21 @@ async fn browser_follows_automatic_sync_without_scheduling_provider_requests() {
             .unwrap();
         let mut input = child.stdin.take().unwrap();
         for line in BufReader::new(child.stdout.take().unwrap()).lines() {
-            assert_eq!(line.unwrap(), "update-fictional-mail");
+            let command = line.unwrap();
             runtime.block_on(async {
-                let mut item = support::item("mail-059", "location-a", Some("completed"))
-                    .snapshot(200)
-                    .unwrap();
-                item.sender = "Fictional sender 059".into();
-                item.summary = Some("Updated by the next server sync".into());
+                let item = match command.as_str() {
+                    "move-fictional-mail" => {
+                        let mut item = browser_store.item("mail-000").await.unwrap();
+                        item.received_at = Some("2099-01-01T00:00:00Z".into());
+                        item
+                    }
+                    "update-fictional-mail" => {
+                        let mut item = browser_store.item("mail-059").await.unwrap();
+                        item.summary = Some("Updated by the next server sync".into());
+                        item
+                    }
+                    _ => panic!("unknown fixture action: {command}"),
+                };
                 browser_store
                     .ingest_page("location-a", &[item], true, None, true)
                     .await

@@ -217,7 +217,7 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
         "**/v1/instances/*/items/mail-a/envelope", lambda route: envelopes.append(route)
     )
     with page.expect_request(scan_route, timeout=5000):
-        page.get_by_role("button", name="Example Sender", exact=True).click()
+        page.get_by_role("link", name="Example Sender", exact=True).click()
     expect(page.get_by_role("dialog")).to_be_visible()
     expect(page).to_have_url(re.compile(r"#/item/[a-f0-9-]+/mail-a$"))
     bookmark = page.url
@@ -303,14 +303,12 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     page.unroute(scan_route)
     page.keyboard.press("Escape")
     expect(page.get_by_role("dialog")).not_to_be_visible()
-    expect(
-        page.get_by_role("button", name="Example Sender", exact=True)
-    ).to_be_focused()
+    expect(page.get_by_role("link", name="Example Sender", exact=True)).to_be_focused()
     expect(frame).to_have_count(0)
     if native:
         with page.expect_request(scan_route):
             page.route(scan_route, lambda route: originals.append(route))
-            page.get_by_role("button", name="Example Sender", exact=True).click()
+            page.get_by_role("link", name="Example Sender", exact=True).click()
         with page.expect_event(
             "requestfailed",
             predicate=lambda request: request.url.endswith("/revisions/1/pdf"),
@@ -502,8 +500,14 @@ def automatic_sync(origin: str) -> None:
             expect(page.locator("#mail-sync-status")).to_contain_text("Up to date")
             assert len(unbound_reads) >= 1
             page.unroute("**/v1/summary")
+            # A row beyond this cursor moves to the very front before the next read.
+            print("move-fictional-mail", flush=True)
+            assert sys.stdin.readline().strip() == "updated"
             page.get_by_role("button", name="Load more", exact=True).click()
             expect(page.locator(".mail-card")).to_have_count(60)
+            expect(page.locator(".mail-card").first).to_contain_text(
+                "Fictional sender 000"
+            )
             page.get_by_label("Sender or summary", exact=True).fill("Fictional")
             page.get_by_role("button", name="Search", exact=True).click()
             expect(page.locator(".mail-card")).to_have_count(50)
@@ -525,7 +529,55 @@ def automatic_sync(origin: str) -> None:
             )
             expect(search).to_have_value("Unsubmitted draft")
             expect(search).to_be_focused()
-            target = page.get_by_role("button", name="Fictional sender 059", exact=True)
+            unchanged_page_reads: list[str] = []
+            page.on(
+                "request",
+                lambda request: (
+                    unchanged_page_reads.append(request.url)
+                    if "/v1/inbox?" in request.url
+                    else None
+                ),
+            )
+            with page.expect_response("**/v1/summary"):
+                page.clock.fast_forward(31000)
+            expect(
+                page.get_by_role("button", name="Refresh", exact=True)
+            ).to_be_enabled()
+            assert not unchanged_page_reads, "Unchanged mailbox replayed inbox pages"
+
+            def set_reviews(available: bool) -> None:
+                response = context.request.post(
+                    f"{origin}/v1/integration/presence",
+                    headers={"Authorization": "Bearer " + "test-integration" * 3},
+                    data={
+                        "version": "1.0.0",
+                        "backup": {"status": "unavailable"},
+                        "property_review": available,
+                        "utility_review": available,
+                    },
+                )
+                assert response.ok, response.status
+
+            def withdraw_reviews_after_probe(route: Route) -> None:
+                response = route.fetch()
+                assert response.json()["utility_review"] is True
+                set_reviews(False)
+                route.fulfill(response=response)
+
+            set_reviews(True)
+            page.route("**/v1/inbox/version", withdraw_reviews_after_probe, times=1)
+            with page.expect_response("**/v1/inbox?**") as interim:
+                page.clock.fast_forward(31000)
+            assert interim.value.json()["utility_review"] is False
+            refresh = page.get_by_role("button", name="Refresh", exact=True)
+            expect(refresh).to_be_enabled()
+            set_reviews(True)
+            # The previous probe also said true, while its actual pages said false.
+            with page.expect_response("**/v1/inbox?**", timeout=5000) as restored:
+                page.clock.fast_forward(31000)
+            assert restored.value.json()["utility_review"] is True
+            expect(refresh).to_be_enabled()
+            target = page.get_by_role("link", name="Fictional sender 059", exact=True)
             target.click()
             dialog = page.get_by_role("dialog")
             expect(dialog).to_contain_text("Updated by the next server sync")
@@ -784,11 +836,12 @@ def visual_device(
         page.route(
             "**/v1/inbox?**",
             lambda route: route.fulfill(
+                headers={"x-mail-inbox-version": "fictional-snapshot"},
                 json={
                     "items": [] if first else rows,
                     "next_page_token": None,
                     "instance_id": "00000000-0000-4000-8000-000000000001",
-                }
+                },
             ),
         )
 
@@ -830,7 +883,7 @@ def visual_device(
             ("Maple Studio", "past-storage"),
             ("Meadow Workshop", "due-soon"),
         ]:
-            page.get_by_role("button", name=sender, exact=True).click()
+            page.get_by_role("link", name=sender, exact=True).click()
             expect(page.get_by_role("dialog")).to_be_visible()
             if name == "past-storage":
                 expect(page.get_by_role("dialog")).to_contain_text(
@@ -899,15 +952,20 @@ def connected_reviews(route: Route) -> None:
     response = route.fetch()
     body = response.json()
     body["utility_review"] = True
-    for row in body["items"]:
-        row.update(
-            property_review="suggested",
-            sender="Example County Office",
-            summary="Supplemental tax bill enclosed.",
-            has_envelope=False,
-            clear_at=None,
-        )
-    route.fulfill(response=response, json=body)
+    if route.request.url.endswith("/version"):
+        body["property_review"] = True
+    else:
+        for row in body["items"]:
+            row.update(
+                property_review="suggested",
+                sender="Example County Office",
+                summary="Supplemental tax bill enclosed.",
+                has_envelope=False,
+                clear_at=None,
+            )
+    headers = response.headers
+    headers["x-mail-inbox-version"] += ".connected-reviews"
+    route.fulfill(response=response, headers=headers, json=body)
 
 
 def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> None:
@@ -925,21 +983,21 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
             page = new_page(context)
             page.goto(ingress)
             expect(page.locator(".mail-card")).to_have_count(1)
-            item = page.get_by_role("button", name="Example Sender", exact=True)
+            item = page.get_by_role("link", name="Example Sender", exact=True)
             item.click()
             link = page.get_by_role("link", name="Review in Property", exact=True)
             expect(link).to_have_count(0)
             page.get_by_role("button", name="Close mail details", exact=True).click()
 
             # The coordinator's short-lived presence enables the optional panel.
-            page.route("**/v1/inbox?**", connected_reviews)
+            page.route("**/v1/inbox**", connected_reviews)
             # Card open must not wait on a second metadata round trip.
             page.route("**/v1/instances/*/items/mail-a", lambda route: route.abort())
             page.get_by_role("button", name="Refresh", exact=True).click()
             expect(
                 page.get_by_text("Property review suggested", exact=True)
             ).to_be_visible()
-            page.get_by_role("button", name="Example County Office", exact=True).click()
+            page.get_by_role("link", name="Example County Office", exact=True).click()
             expect(link).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert page.get_by_role("dialog").evaluate(
@@ -991,7 +1049,7 @@ def exercise_sidebar(page: Page, origin: str) -> None:
     )
     page.goto(origin)
     app = page.frame_locator("iframe")
-    card = app.get_by_role("button", name="Example Sender", exact=True)
+    card = app.get_by_role("link", name="Example Sender", exact=True)
     card.click()
     detail = app.get_by_role("dialog", name="Example Sender", exact=True)
     expect(detail).to_be_visible()
@@ -1012,7 +1070,7 @@ def exercise_sidebar(page: Page, origin: str) -> None:
 
 
 def review_from_sidebar(page: Page, origin: str) -> None:
-    page.route("**/v1/inbox?**", connected_reviews)
+    page.route("**/v1/inbox**", connected_reviews)
     page.route(
         "**/v1/instances/*/items/mail-a/revisions/1/pdf",
         lambda route: route.fulfill(
@@ -1022,7 +1080,7 @@ def review_from_sidebar(page: Page, origin: str) -> None:
     page.goto(origin)
     origin_root = urlsplit(origin)._replace(path="").geturl()
     app = page.frame_locator('iframe[title="Mail"]')
-    app.get_by_role("button", name="Example County Office", exact=True).click()
+    app.get_by_role("link", name="Example County Office", exact=True).click()
     detail = app.get_by_role("dialog", name="Example County Office", exact=True)
     expect(detail).to_be_visible()
     expect(page).to_have_url(re.compile(r"/0123abcd_mail/item/[a-f0-9-]+/mail-a$"))
@@ -1057,7 +1115,7 @@ def review_from_sidebar(page: Page, origin: str) -> None:
         expect(detail).to_be_visible()
 
     page.goto(origin + "?legacy=1")
-    app.get_by_role("button", name="Example County Office", exact=True).click()
+    app.get_by_role("link", name="Example County Office", exact=True).click()
     legacy = f"/utilities-mail-review/{instance}/{item}"
     link = detail.get_by_role("link", name="Review in Utilities", exact=True)
     expect(link).to_have_attribute("href", legacy)
@@ -1168,11 +1226,14 @@ def main() -> None:
                 response = connection.getresponse()
                 payload = response.read()
                 self.send_response(response.status)
+                # Forward application headers as Home Assistant ingress does.
                 for key, value in response.getheaders():
-                    if key.lower() in {
-                        "content-type",
-                        "content-security-policy",
-                        "cache-control",
+                    if key.lower() not in {
+                        "connection",
+                        "content-length",
+                        "date",
+                        "server",
+                        "transfer-encoding",
                     }:
                         self.send_header(key, value)
                 self.send_header("Content-Length", str(len(payload)))
