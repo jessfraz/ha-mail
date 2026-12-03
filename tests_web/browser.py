@@ -1041,14 +1041,6 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
                     ViewportSize(width=320, height=512),
                 ]:
                     page.set_viewport_size(viewport)
-                    assert pdf.evaluate(
-                        """frame => {
-                            const box = frame.getBoundingClientRect();
-                            const x = box.left + box.width / 2;
-                            const y = Math.max(0, box.top) + 100;
-                            return document.elementFromPoint(x, y) === frame;
-                        }"""
-                    ), "Opening a scan must show at least 100px of the original PDF"
                     for control in (
                         footer.get_by_role("button").all()
                         + footer.get_by_role("link").all()
@@ -1059,6 +1051,17 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
                         "link", name="Example County Office", exact=True
                     ).click()
                     expect(pdf).to_have_attribute("src", re.compile("^blob:"))
+                    assert pdf.evaluate(
+                        """frame => {
+                            const box = frame.getBoundingClientRect();
+                            const header = frame.closest('dialog')
+                                .querySelector('.dialog-heading').getBoundingClientRect();
+                            const x = box.left + box.width / 2;
+                            const y = Math.max(box.top, header.bottom);
+                            return [1, 100].every(offset =>
+                                document.elementFromPoint(x, y + offset) === frame);
+                        }"""
+                    ), "Reopening a scan must show at least 100px of the original PDF"
                 page.set_viewport_size({"width": width, "height": height})
             elif height > 420:
                 bounds = footer.bounding_box()
