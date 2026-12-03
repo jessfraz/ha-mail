@@ -1,5 +1,5 @@
 import { shell } from "./shell.js?v=__HA_APP_ASSET_ID__";
-import { createAppNavigation, createImageLoader, createPdfDocument, dismissOnBackdrop, homeAssistantReviewHost, isPlainNavigationClick, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
+import { createAppNavigation, createFilterToolbar, createImageLoader, createMetricGroup, createPdfDocument, dismissOnBackdrop, homeAssistantReviewHost, isPlainNavigationClick, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 
 const element = (id) => {
   const node = document.getElementById(id);
@@ -34,6 +34,16 @@ let bindingLocation = null;
 let loadedPages = 1;
 let loadedVersion = null;
 let appliedSearch = "";
+const mailboxCounts = createMetricGroup(element("counts"));
+const mailFilters = createFilterToolbar(element("mail-filter-options"), {
+  clear: element("clear-filters"),
+  onClear() {
+    element("filters").reset();
+    appliedSearch = "";
+    element("search").focus();
+    action(() => loadMail());
+  },
+});
 const itemCards = new Map();
 const previews = createImageLoader();
 const envelopes = createImageLoader();
@@ -470,18 +480,20 @@ function readFilters() {
   if (element("unread").checked) query.set("unread", "true");
   return query.toString();
 }
+function activeFilterCount() {
+  return [appliedSearch, element("scan-status").value, element("unread").checked, element("archived").checked].filter(Boolean).length;
+}
 function renderEmpty() {
   const empty = element("empty");
   empty.hidden = itemCards.size !== 0;
   const waiting = !syncState?.initial_sync_complete && itemCards.size === 0;
   element("counts").hidden = waiting;
   element("filters").hidden = waiting;
-  const filtered = appliedSearch || element("scan-status").value || element("unread").checked || element("archived").checked;
+  const filtered = activeFilterCount() > 0;
   const title = !systemState?.binding ? "Choose your mailbox" : !syncState?.initial_sync_complete ? "Getting your mail" : filtered ? "No matching mail" : "No mail here";
   const description = !systemState?.binding ? "Choose a Stable location in Settings to get started." : !syncState?.initial_sync_complete ? "Mail will appear automatically as the first sync completes." : filtered ? "No mail matches these filters." : "New mail will appear here.";
   element("empty-title").textContent = title;
   element("empty-description").textContent = description;
-  element("clear-filters").hidden = waiting || !systemState?.binding || !filtered;
 }
 function refreshVisibleDates() {
   for (const entry of itemCards.values()) {
@@ -525,6 +537,7 @@ async function inboxPages(filters, count, start, expected, signal) {
 
 async function loadMail(append = false, background = false, version = null) {
   if (loading && (append || background)) return;
+  mailFilters.update(activeFilterCount());
   const filters = readFilters();
   const key = version && JSON.stringify([version, filters]);
   if (background && key && key === loadedVersion) {
@@ -688,9 +701,12 @@ function refresh(background = false, retryLocations = false) {
         // Discovery contacts Stable. Automatic projection reads must never repeat it.
         if ((!background && !locationsRequested) || (retryLocations && element("location").options.length === 1)) await loadLocations(controller.signal);
       }
-      element("counts").replaceChildren(...[[summary.total, "Mail items"], [summary.unread, "Unread"], [summary.ready_scans, "Scans ready"], [summary.pending_scans, "Scanning"]].map(([count, label]) => {
-        const metric = text("div", "", "mail-count"); metric.append(text("strong", String(count)), text("span", label)); return metric;
-      }));
+      mailboxCounts.update([
+        { id: "total", label: "Mail items", value: summary.total },
+        { id: "unread", label: "Unread", value: summary.unread },
+        { id: "ready", label: "Scans ready", value: summary.ready_scans },
+        { id: "pending", label: "Scanning", value: summary.pending_scans },
+      ]);
       notice(""); showError("");
       await loadMail(false, background, version);
       await navigation.restore();
@@ -719,12 +735,6 @@ element("filters").addEventListener("submit", (event) => {
 for (const id of ["scan-status", "unread", "archived"]) {
   element(id).addEventListener("change", () => action(() => loadMail()));
 }
-element("clear-filters").addEventListener("click", () => {
-  element("filters").reset();
-  appliedSearch = "";
-  element("search").focus();
-  action(() => loadMail());
-});
 element("refresh").addEventListener("click", () => action(() => refresh(true, true)));
 element("load-more").addEventListener("click", () => action(() => loadMail(true)));
 for (const [link, route] of [[element("mail-tab"), inboxRoute], [element("settings-tab"), settingsRoute], [document.querySelector(".wordmark"), inboxRoute]]) {
