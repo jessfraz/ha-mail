@@ -910,3 +910,41 @@ async fn preview_warmup_starts_with_newest_active_scan_and_respects_provider_bac
     assert_eq!(fixture.requests.lock().unwrap().len(), 5);
     store.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn inbox_revision_tracks_older_edits_and_survives_a_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("mail.sqlite3");
+    let store = Store::open(&path, Environment::Sandbox, Some("location-a"))
+        .await
+        .unwrap();
+    let empty = store.inbox_snapshot().await.unwrap().revision;
+    let mut items = [
+        item("old", "location-a", None).snapshot(10).unwrap(),
+        item("new", "location-a", None).snapshot(20).unwrap(),
+    ];
+    store
+        .ingest_page("location-a", &items, false, None, true)
+        .await
+        .unwrap();
+    let added = store.inbox_snapshot().await.unwrap().revision;
+    assert!(added > empty);
+    items[0].observed_at += 1;
+    store
+        .ingest_page("location-a", &items, false, None, true)
+        .await
+        .unwrap();
+    assert_eq!(added, store.inbox_snapshot().await.unwrap().revision);
+    items[0].archived_at = Some("2030-01-01T00:00:00Z".into());
+    store
+        .ingest_page("location-a", &items, false, None, true)
+        .await
+        .unwrap();
+    let changed = store.inbox_snapshot().await.unwrap().revision;
+    assert!(changed > added);
+    store.close().await.unwrap();
+    let reopened = Store::open(&path, Environment::Sandbox, None)
+        .await
+        .unwrap();
+    assert_eq!(changed, reopened.inbox_snapshot().await.unwrap().revision);
+}

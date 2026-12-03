@@ -1,5 +1,5 @@
-import { shell } from "./shell.js";
-import { createAppNavigation, createImageLoader, dismissOnBackdrop, homeAssistantReviewHost, isPlainNavigationClick, setButtonBusy, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
+import { shell } from "./shell.js?v=__HA_APP_ASSET_ID__";
+import { createAppNavigation, createImageLoader, createPdfDocument, dismissOnBackdrop, homeAssistantReviewHost, isPlainNavigationClick, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 
 const element = (id) => {
   const node = document.getElementById(id);
@@ -32,12 +32,13 @@ let locationController = null;
 let locationsRequested = false;
 let bindingLocation = null;
 let loadedPages = 1;
+let loadedVersion = null;
 let appliedSearch = "";
 const itemCards = new Map();
 const previews = createImageLoader();
 const envelopes = createImageLoader();
 let utilityReview = false;
-const objectUrls = new Set();
+
 const base = new URL(document.baseURI);
 const inHomeAssistant = base.pathname.startsWith("/api/hassio_ingress/");
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -50,6 +51,11 @@ function parseDate(value) {
 function formatDate(value) {
   const date = parseDate(value);
   return date === null ? "Not available" : dateTime.format(date);
+}
+function statusBadge(label, tone = "neutral", tag = "span") {
+  const badge = text(tag, label, "kit-status-badge");
+  badge.dataset.tone = tone;
+  return badge;
 }
 const scanLabel = (status) => ({ none: "Not requested", processing: "Scanning", completed: "Scan ready" })[status] || "Status unavailable";
 const plural = (count, singular, multiple = `${singular}s`) => `${count} ${count === 1 ? singular : multiple}`;
@@ -210,14 +216,13 @@ function clearDetails() {
   element("detail-actions").replaceChildren();
 }
 function clearPreviews() {
+  loadedVersion = null;
   previews.reset();
   itemCards.clear();
   element("items").replaceChildren();
 }
 function releaseDocuments() {
   envelopes.reset();
-  for (const url of objectUrls) URL.revokeObjectURL(url);
-  objectUrls.clear();
 }
 function mountScan(container, actions, { path, signal, thumbnail, quiet }) {
   const original = text("section", "", "scan-document");
@@ -241,6 +246,10 @@ function mountScan(container, actions, { path, signal, thumbnail, quiet }) {
   actions.append(download);
   container.append(original);
 
+  const pdf = createPdfDocument(signal, async (owner) => {
+    const requestSignal = AbortSignal.any([owner, AbortSignal.timeout(35000)]);
+    return (await request(path, { signal: requestSignal })).blob();
+  });
   let pending;
   function load() {
     if (pending) return pending;
@@ -249,19 +258,11 @@ function mountScan(container, actions, { path, signal, thumbnail, quiet }) {
     original.setAttribute("aria-busy", "true");
     pending = (async () => {
       try {
-        const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(35000)]);
-        const blob = await (await request(path, { signal: requestSignal })).blob();
-        if (blob.type !== "application/pdf" || await blob.slice(0, 5).text() !== "%PDF-") {
-          throw new Error("Stable returned a file that cannot be read as a PDF.");
-        }
+        const url = await pdf.url();
         if (signal.aborted) return null;
-        const url = URL.createObjectURL(blob);
-        objectUrls.add(url);
-        if (navigator.pdfViewerEnabled) {
-          const frame = text("iframe", "", "scan-pdf");
-          frame.title = "Original mail scan PDF";
-          frame.referrerPolicy = "no-referrer";
-          frame.src = url;
+        const frame = pdf.frame(original.ownerDocument, "Original mail scan PDF");
+        if (frame) {
+          frame.className = "scan-pdf";
           original.insertBefore(frame, status);
           frame.addEventListener("load", () => {
             if (signal.aborted) return;
@@ -320,6 +321,19 @@ function mountEnvelope(container, itemPath, signal) {
   });
   container.append(disclosure);
 }
+function detailStorage(item) {
+  const storage = storageState(item);
+  if (storage) {
+    const storageNote = text("div", "", `storage-note ${storage === "soon" ? "attention" : ""}`);
+    const deadline = text("time", formatDate(item.clear_at), "storage-time");
+    deadline.dateTime = item.clear_at;
+    storageNote.append(text("strong", storageLabel(storage)), deadline);
+    if (storage === "past") storageNote.append(text("p", "The date has passed. Stable has not reported this item shredded. Check its current status in Stable."));
+    if (storage === "soon") storageNote.append(text("p", "Review this item in Stable before the storage period ends."));
+    return storageNote;
+  }
+  return null;
+}
 async function showDetail(id, instance = itemCards.get(id)?.instance) {
   if (!instance) throw new Error("This mailbox is unavailable.");
   const itemPath = `v1/instances/${encodeURIComponent(instance)}/items/${encodeURIComponent(id)}`;
@@ -334,27 +348,19 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
   const entry = itemCards.get(id);
   const item = entry?.instance === instance ? entry.item : await json(itemPath, { signal: controller.signal });
   if (generation !== detailGeneration) return;
-  openScan = { item, instance };
+  openScan = { item, instance, storage: storageState(item) };
   element("detail-title").textContent = item.sender || "Mail item";
   const content = element("detail-content"); content.replaceChildren();
   const badges = text("div", "", "item-badges");
   if (!item.read_at) badges.append(text("span", "Unread", "unread-label"));
-  badges.append(text("span", scanLabel(item.scan_status), "badge"));
-  if (item.shred_status === "completed") badges.append(text("span", "Shredded", "badge"));
+  badges.append(statusBadge(scanLabel(item.scan_status), item.scan_status === "completed" ? "success" : item.scan_status === "processing" ? "info" : "neutral"));
+  if (item.shred_status === "completed") badges.append(statusBadge("Shredded"));
   content.append(badges);
   const received = parseDate(item.received_at);
   content.append(text("p", `Received ${received === null ? "date unavailable" : dateTime.format(received)}`, "muted"));
   if (received === null) content.append(text("p", `First seen ${formatDate(item.first_seen_at * 1000)}`, "muted"));
-  const storage = storageState(item);
-  if (storage) {
-    const storageNote = text("div", "", `storage-note ${storage === "soon" ? "attention" : ""}`);
-    const deadline = text("time", formatDate(item.clear_at), "storage-time");
-    deadline.dateTime = item.clear_at;
-    storageNote.append(text("strong", storageLabel(storage)), deadline);
-    if (storage === "past") storageNote.append(text("p", "The date has passed. Stable has not reported this item shredded. Check its current status in Stable."));
-    if (storage === "soon") storageNote.append(text("p", "Review this item in Stable before the storage period ends."));
-    content.append(storageNote);
-  }
+  const note = detailStorage(item);
+  if (note) content.append(note);
   if (item.scan_notice) content.append(text("p", "This scan needs attention. Check its scan notice in Stable.", "scan-notice"));
   if (item.summary) content.append(text("h3", "Summary"), text("p", item.summary, "summary"));
   const actions = element("detail-actions");
@@ -426,18 +432,19 @@ function updatePreview(entry, item, instance) {
 function updateItemCard(card, item) {
   const storage = storageState(item);
   card.className = `mail-card${!item.read_at ? " unread" : ""}${storage === "soon" ? " storage-due" : ""}`;
-  const button = card.querySelector("button");
-  button.textContent = item.sender || "Unknown sender";
+  const link = card.querySelector(".item-open");
+  link.textContent = item.sender || "Unknown sender";
   const badges = text("div", "", "item-badges");
   if (!item.read_at) badges.append(text("span", "Unread", "unread-label"));
-  if (item.scan_status !== "none") badges.append(text("span", scanLabel(item.scan_status), "badge"));
-  if (inHomeAssistant && item.property_review === "suggested") badges.append(text("span", "Property review suggested", "badge"));
-  if (item.scan_notice) badges.append(text("span", "Scan needs attention", "badge attention"));
-  if (item.shred_status === "completed") badges.append(text("span", "Shredded", "badge"));
+  if (item.scan_status !== "none") badges.append(statusBadge(scanLabel(item.scan_status), item.scan_status === "completed" ? "success" : item.scan_status === "processing" ? "info" : "neutral"));
+  if (inHomeAssistant && item.property_review === "suggested") badges.append(statusBadge("Property review suggested", "info"));
+  if (item.scan_notice) badges.append(statusBadge("Scan needs attention", "warning"));
+  if (item.shred_status === "completed") badges.append(statusBadge("Shredded"));
   const body = card.querySelector(".item-content");
   if (storage) {
     const label = `${storageLabel(storage)} ${shortDate.format(new Date(item.clear_at))}`;
-    const tag = text("time", label, storage === "soon" ? "badge storage-tag attention" : "badge storage-tag");
+    const tag = statusBadge(label, storage === "soon" ? "warning" : "neutral", "time");
+    tag.classList.add("storage-tag");
     tag.dateTime = item.clear_at;
     tag.title = `${storageLabel(storage)} · ${formatDate(item.clear_at)}`;
     tag.setAttribute("aria-label", tag.title);
@@ -448,21 +455,11 @@ function updateItemCard(card, item) {
   const received = parseDate(item.received_at);
   body.append(text("p", received === null ? `First seen ${formatDate(item.first_seen_at * 1000)}` : `Received ${dateTime.format(received)}`, "date"));
 }
-function renderItem(item) {
+function renderItem(item, instance) {
   const card = text("article", "", "mail-card");
-  const button = text("button", "", "item-open"); button.type = "button";
-  button.addEventListener("click", () => action(async () => {
-    if (button.getAttribute("aria-busy") === "true") return;
-    setButtonBusy(button, true);
-    detailOpener = button;
-    try {
-      const instance = itemCards.get(item.id)?.instance;
-      if (!instance || !itemRoutePattern.test(`/item/${instance}/${item.id}`)) throw new Error("This mailbox is unavailable.");
-      await navigation.go({ view: "mail", instance, id: item.id }, { opener: button });
-    }
-    finally { setButtonBusy(button, false); }
-  }));
-  card.append(button, text("div", "", "item-content"));
+  const link = text("a", "", "item-open");
+  navigation.bindLink(link, () => ({ view: "mail", instance, id: item.id }));
+  card.append(link, text("div", "", "item-content"));
   updateItemCard(card, item);
   return card;
 }
@@ -486,65 +483,108 @@ function renderEmpty() {
   element("empty-description").textContent = description;
   element("clear-filters").hidden = waiting || !systemState?.binding || !filtered;
 }
-async function loadMail(append = false, background = false) {
+function refreshVisibleDates() {
+  for (const entry of itemCards.values()) {
+    const storage = storageState(entry.item);
+    if (storage !== entry.storage) {
+      updateItemCard(entry.card, entry.item);
+      entry.storage = storage;
+    }
+    if (entry.frame?.dataset.imageState === "error") updatePreview(entry, entry.item, entry.instance);
+  }
+  if (openScan && openScan.storage !== storageState(openScan.item)) {
+    const updated = detailStorage(openScan.item);
+    if (updated) element("detail-content").querySelector(".storage-note")?.replaceWith(updated);
+    openScan.storage = storageState(openScan.item);
+  }
+}
+
+async function inboxPages(filters, count, start, expected, signal) {
+  let cursor = start;
+  let key = expected;
+  let result;
+  let pages = 0;
+  const items = [];
+  do {
+    const query = new URLSearchParams(filters);
+    query.set("limit", "50");
+    if (cursor) query.set("page_token", cursor);
+    const response = await request(`v1/inbox?${query}`, { signal });
+    const version = response.headers.get("X-Mail-Inbox-Version");
+    if (!version) throw new Error("The mailbox version is unavailable. Refresh to try again.");
+    const actual = JSON.stringify([version, filters]);
+    if (key && actual !== key) return null;
+    key = actual;
+    result = await response.json();
+    items.push(...result.items);
+    cursor = result.next_page_token;
+    pages += 1;
+  } while (cursor && pages < count);
+  return { key, items, cursor, pages, mailbox: result.instance_id, utilitiesAvailable: result.utility_review };
+}
+
+async function loadMail(append = false, background = false, version = null) {
   if (loading && (append || background)) return;
+  const filters = readFilters();
+  const key = version && JSON.stringify([version, filters]);
+  if (background && key && key === loadedVersion) {
+    refreshVisibleDates();
+    renderEmpty();
+    return;
+  }
   listController?.abort();
   const controller = new AbortController();
   listController = controller;
   const timeout = setTimeout(() => controller.abort(new DOMException("Mail could not be refreshed.", "TimeoutError")), 20000);
   loading = true; element("load-more").disabled = true;
-  const filters = readFilters();
-  const pages = append ? 1 : background ? loadedPages : 1;
   try {
     if (!background) element("items").setAttribute("aria-busy", "true");
-    let cursor = append ? nextPage : null;
-    const incoming = [];
-    let mailbox = null;
-    let utilitiesAvailable = false;
-    for (let page = 0; page < pages; page += 1) {
-      const query = new URLSearchParams(filters); query.set("limit", "50");
-      if (cursor) query.set("page_token", cursor);
-      const result = await json(`v1/inbox?${query}`, { signal: controller.signal });
-      if (page && mailbox !== result.instance_id) return;
-      mailbox = result.instance_id;
-      utilitiesAvailable = result.utility_review === true;
-      incoming.push(...result.items.map((item) => ({ item, instance: result.instance_id }))); cursor = result.next_page_token;
-      if (!cursor) break;
+    // Appending is valid only if the previous pages and new page are one snapshot.
+    let adding = append && Boolean(loadedVersion && nextPage);
+    let batch = adding ? await inboxPages(filters, 1, nextPage, loadedVersion, controller.signal) : null;
+    if (!batch) {
+      adding = false;
+      const count = append ? loadedPages + 1 : background ? loadedPages : 1;
+      for (let attempt = 0; attempt < 2 && !batch; attempt += 1)
+        batch = await inboxPages(filters, count, null, null, controller.signal);
+      if (!batch) throw new Error("The mailbox is changing. Refresh again for a consistent view.");
     }
     if (listController !== controller || controller.signal.aborted || !active) return;
+    const { items: incoming, mailbox, utilitiesAvailable } = batch;
+    const capabilityChanged = utilityReview !== utilitiesAvailable;
     utilityReview = utilitiesAvailable;
     if (openScan && mailbox !== openScan.instance) element("detail").close();
-    if (append && itemCards.size && itemCards.values().next().value.instance !== mailbox) {
-      clearPreviews();
-      return loadMail();
-    }
+    if (itemCards.size && itemCards.values().next().value.instance !== mailbox) clearPreviews();
     let removedFocus = false;
-    if (!append) {
-      const keep = new Set(incoming.map(({ item }) => item.id));
+    if (!adding) {
+      const keep = new Set(incoming.map(item => item.id));
       for (const [id, { card, disposePreview }] of itemCards) if (!keep.has(id)) {
         disposePreview?.();
         removedFocus ||= card.contains(document.activeElement);
         card.remove(); itemCards.delete(id);
       }
     }
-    for (const [index, { item, instance }] of incoming.entries()) {
+    for (const [index, item] of incoming.entries()) {
+      const instance = mailbox;
       let entry = itemCards.get(item.id);
-      if (!entry) { entry = { card: renderItem(item) }; itemCards.set(item.id, entry); }
-      else updateItemCard(entry.card, item);
+      if (!entry) { entry = { card: renderItem(item, instance) }; itemCards.set(item.id, entry); }
+      else if (entry.item.revision !== item.revision || entry.item.property_review !== item.property_review || entry.storage !== storageState(item)) updateItemCard(entry.card, item);
+      entry.storage = storageState(item);
       updatePreview(entry, item, instance);
       entry.item = item;
       entry.instance = instance;
-      if (element("detail").open && openScan?.item.id === item.id && openScan.instance === instance && openScan.item.revision !== item.revision) {
+      if (element("detail").open && openScan?.item.id === item.id && openScan.instance === instance && (openScan.item.revision !== item.revision || openScan.item.property_review !== item.property_review || capabilityChanged)) {
         await showDetail(item.id, instance);
       }
-      // Existing card buttons retain focus and dialog return targets across reads.
+      // Keep the focused link and dialog return target across reads.
       const container = element("items");
-      if (append) container.append(entry.card);
+      if (adding) container.append(entry.card);
       else if (container.children[index] !== entry.card) container.insertBefore(entry.card, container.children[index] ?? null);
     }
-    nextPage = cursor;
-    if (append) loadedPages += 1;
-    else if (!background) loadedPages = 1;
+    loadedVersion = batch.key;
+    refreshVisibleDates();
+    nextPage = batch.cursor;
+    loadedPages = adding ? loadedPages + batch.pages : batch.pages;
     element("load-more").hidden = !nextPage;
     renderEmpty();
     if (background && removedFocus && !element("detail").open) element("mail-heading").focus();
@@ -584,10 +624,10 @@ function renderSyncStatus() {
   if (manualFailure && syncState.last_success_at !== manualFailure.lastSuccess) manualFailure = null;
   const failure = syncState.error_code || manualFailure?.code;
   const state = pendingOperation ? pendingOperation.state === "running" ? "Syncing" : "Sync queued" : failure ? "Sync needs attention" : !systemState?.binding ? "Choose mailbox" : syncState.initial_sync_complete ? "Up to date" : "First sync";
-  const kind = failure ? "attention" : !pendingOperation && syncState.initial_sync_complete ? "good" : "";
+  const tone = failure ? "warning" : !pendingOperation && syncState.initial_sync_complete ? "success" : "neutral";
   for (const id of ["mail-sync-status", "sync-status"]) {
     const status = element(id);
-    status.replaceChildren(text("span", state, `badge ${kind}`));
+    status.replaceChildren(statusBadge(state, tone));
     if (failure) status.append(text("span", syncProblem(failure), "sync-description"));
     if (syncState.last_success_at) status.append(text("span", `Updated ${formatDate(syncState.last_success_at * 1000)}`, "muted"));
 
@@ -627,9 +667,10 @@ function refresh(background = false, retryLocations = false) {
   refreshPromise = (async () => {
     try {
       const options = { signal: controller.signal };
-      const [system, status, summary, operation] = await Promise.all([
+      const [system, status, summary, operation, version] = await Promise.all([
         json("v1/system", options), json("v1/sync", options), json("v1/summary", options),
         pendingOperation ? json(`v1/operations/${pendingOperation.id}`, options) : null,
+        request("v1/inbox/version", options).then(response => response.headers.get("X-Mail-Inbox-Version")),
       ]);
       if (controller.signal.aborted || closed) return;
       active = true; systemState = system; syncState = status;
@@ -651,7 +692,7 @@ function refresh(background = false, retryLocations = false) {
         const metric = text("div", "", "mail-count"); metric.append(text("strong", String(count)), text("span", label)); return metric;
       }));
       notice(""); showError("");
-      await loadMail(false, background);
+      await loadMail(false, background, version);
       await navigation.restore();
     } catch (error) {
       if (error.name !== "AbortError" && error.status !== 401) {

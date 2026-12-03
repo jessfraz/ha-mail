@@ -241,29 +241,81 @@ async fn items_list(
         request.context().store.list(&query.into_inner()).await?,
     ))
 }
+#[derive(Serialize, JsonSchema)]
+struct InboxVersion {
+    revision: i64,
+    property_review: bool,
+    utility_review: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct InboxHeaders {
+    #[serde(rename = "cache-control")]
+    cache_control: String,
+    #[serde(rename = "x-mail-inbox-version")]
+    version: String,
+}
+
+type InboxResponse<T> = HttpResponseHeaders<HttpResponseOk<T>, InboxHeaders>;
+
+impl InboxVersion {
+    fn new(revision: i64, companions: &InstallationReport) -> Self {
+        Self {
+            revision,
+            property_review: companions.property_review,
+            utility_review: companions.utility_review,
+        }
+    }
+
+    fn headers(&self, instance: Option<uuid::Uuid>) -> InboxHeaders {
+        InboxHeaders {
+            cache_control: "no-store".into(),
+            version: format!(
+                "{}.{}.{}.{}",
+                instance.unwrap_or_default(),
+                self.revision,
+                u8::from(self.property_review),
+                u8::from(self.utility_review)
+            ),
+        }
+    }
+}
+
+#[endpoint {method=GET,path="/v1/inbox/version",tags=["mail"]}]
+async fn inbox_version(
+    request: RequestContext<Arc<Context>>,
+) -> Result<InboxResponse<InboxVersion>, HttpError> {
+    administrator(&request)?;
+    let context = request.context();
+    let snapshot = context.store.inbox_snapshot().await?;
+    let version = InboxVersion::new(snapshot.revision, &context.installation.report().await);
+    let headers = version.headers(snapshot.instance_id);
+    Ok(HttpResponseHeaders::new(HttpResponseOk(version), headers))
+}
+
 #[endpoint {method=GET,path="/v1/inbox",tags=["mail"]}]
 async fn inbox(
     request: RequestContext<Arc<Context>>,
     query: Query<ListQuery>,
-) -> Result<Private<InboxPage>, HttpError> {
+) -> Result<InboxResponse<InboxPage>, HttpError> {
     administrator(&request)?;
     let context = request.context();
-    let page = context.store.list(&query.into_inner()).await?;
-    let companions = context.installation.report().await;
-    Ok(private(InboxPage {
-        utility_review: companions.utility_review,
-        instance_id: context
-            .store
-            .binding()
-            .await?
-            .map(|binding| binding.instance_id),
-        items: page
-            .items
-            .into_iter()
-            .map(|item| InboxItem::new(item, companions.property_review))
-            .collect(),
-        next_page_token: page.next_page_token,
-    }))
+    let (snapshot, page) = context.store.inbox_page(&query.into_inner()).await?;
+    let version = InboxVersion::new(snapshot.revision, &context.installation.report().await);
+    let headers = version.headers(snapshot.instance_id);
+    Ok(HttpResponseHeaders::new(
+        HttpResponseOk(InboxPage {
+            utility_review: version.utility_review,
+            instance_id: snapshot.instance_id,
+            items: page
+                .items
+                .into_iter()
+                .map(|item| InboxItem::new(item, version.property_review))
+                .collect(),
+            next_page_token: page.next_page_token,
+        }),
+        headers,
+    ))
 }
 
 #[endpoint {method=GET,path="/v1/items/{id}",tags=["mail"]}]
@@ -771,12 +823,25 @@ fn static_response(
     static_response_with_cache(content, content_type, "no-store")
 }
 
+fn app_asset(
+    request: &RequestContext<Arc<Context>>,
+    content: &'static str,
+    mime: &'static str,
+) -> Result<Response<Body>, HttpError> {
+    ingress_access(request)?;
+    static_response_with_cache(
+        content,
+        mime,
+        ha_app_ui::cache_control_for(env!("HA_APP_ASSET_ID"), request.request.uri().query()),
+    )
+}
+
 fn static_response_with_cache(
-    content: String,
+    content: impl Into<Body>,
     content_type: &'static str,
     cache_control: &'static str,
 ) -> Result<Response<Body>, HttpError> {
-    Response::builder().header("content-type",content_type).header("cache-control", cache_control).header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; frame-src blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'").header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").body(Body::from(content)).map_err(|_|HttpError::for_internal_error("response unavailable".into()))
+    Response::builder().header("content-type",content_type).header("cache-control", cache_control).header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; frame-src blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'").header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").body(content.into()).map_err(|_|HttpError::for_internal_error("response unavailable".into()))
 }
 #[endpoint {method=GET,path="/",tags=["web"]}]
 async fn index(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
@@ -797,16 +862,16 @@ async fn index(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, 
         return Err(fail(Status::BAD_REQUEST, "invalid_ingress_path"));
     }
     static_response(
-        ha_app_ui::version_asset_links(include_str!("../web/index.html"))
+        ha_app_ui::web_asset!("index.html")
             .replace("__MAIL_BASE__", &format!("{}/", base.trim_end_matches('/'))),
         "text/html; charset=utf-8",
     )
 }
 #[endpoint {method=GET,path="/app.js",tags=["web"]}]
 async fn script(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
-    ingress_access(&request)?;
-    static_response(
-        ha_app_ui::version_asset_links(include_str!("../web/app.js")),
+    app_asset(
+        &request,
+        ha_app_ui::web_asset!("app.js"),
         "text/javascript; charset=utf-8",
     )
 }
@@ -814,7 +879,7 @@ async fn script(request: RequestContext<Arc<Context>>) -> Result<Response<Body>,
 async fn kit_script(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
     ingress_access(&request)?;
     static_response_with_cache(
-        ha_app_ui::SCRIPT.into(),
+        ha_app_ui::SCRIPT,
         "text/javascript; charset=utf-8",
         ha_app_ui::asset_cache_control(request.request.uri().query()),
     )
@@ -823,31 +888,34 @@ async fn kit_script(request: RequestContext<Arc<Context>>) -> Result<Response<Bo
 async fn kit_style(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
     ingress_access(&request)?;
     static_response_with_cache(
-        ha_app_ui::STYLESHEET.into(),
+        ha_app_ui::STYLESHEET,
         "text/css; charset=utf-8",
         ha_app_ui::asset_cache_control(request.request.uri().query()),
     )
 }
 #[endpoint {method=GET,path="/shell.js",tags=["web"]}]
 async fn shell_script(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
-    ingress_access(&request)?;
-    static_response(
-        ha_app_ui::version_asset_links(include_str!("../web/shell.js")),
+    app_asset(
+        &request,
+        ha_app_ui::web_asset!("shell.js"),
         "text/javascript; charset=utf-8",
     )
 }
 #[endpoint {method=GET,path="/style.css",tags=["web"]}]
 async fn style(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
-    ingress_access(&request)?;
-    static_response(
-        include_str!("../web/style.css").into(),
+    app_asset(
+        &request,
+        ha_app_ui::web_asset!("style.css"),
         "text/css; charset=utf-8",
     )
 }
 #[endpoint {method=GET,path="/brand.svg",tags=["web"]}]
 async fn brand(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
-    ingress_access(&request)?;
-    static_response(include_str!("../web/brand.svg").into(), "image/svg+xml")
+    app_asset(
+        &request,
+        ha_app_ui::web_asset!("brand.svg"),
+        "image/svg+xml",
+    )
 }
 #[endpoint {method=GET,path="/openapi.json",tags=["system"]}]
 async fn schema(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
@@ -862,12 +930,13 @@ async fn schema(request: RequestContext<Arc<Context>>) -> Result<Response<Body>,
 }
 pub fn description() -> Result<ApiDescription<Arc<Context>>> {
     let mut api = ApiDescription::new();
-    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 40] = [
+    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 41] = [
         health.into(),
         system.into(),
         summary.into(),
         items_list.into(),
         inbox.into(),
+        inbox_version.into(),
         item_get.into(),
         scoped_item.into(),
         scoped_pdf.into(),

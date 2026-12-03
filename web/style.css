@@ -25,15 +25,14 @@ p { line-height: 1.6; }
 .scan-preview, .envelope { display: grid; place-items: center; overflow: hidden; background: var(--soft); }
 .scan-preview { height: 168px; margin: -12px -12px 12px; border: 1px solid var(--line); border-radius: var(--control-radius); }
 .scan-preview img, .envelope img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
-.item-open { display: block; min-height: 44px; width: 100%; text-align: left; background: transparent; color: var(--ink); padding: 0; border: 0; font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; font-weight: 550; }
+.item-open { display: flex; align-items: center; text-decoration: none; min-height: 44px; width: 100%; text-align: left; background: transparent; color: var(--ink); padding: 0; border: 0; font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; font-weight: 550; }
 .mail-card p { overflow-wrap: anywhere; margin: 12px 0 0; }
 .item-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; }
 .item-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-size: 13px; color: var(--muted); }
 .date { font-size: 12px; line-height: 1.6; color: var(--muted); }
-.badge, .environment-badge { display: inline-flex; align-items: center; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); background: var(--soft); font-size: 11px; font-weight: 550; line-height: 1.4; }
-.badge.good { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
-.badge.attention { color: var(--warning); background: var(--warning-soft); border-color: transparent; }
-.badge.storage-tag { border-radius: 999px; }
+.environment-badge { display: inline-flex; align-items: center; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); background: var(--soft); font-size: 11px; font-weight: 550; line-height: 1.4; }
+.item-badges, .sync-state { font-size: 12px; }
+.kit-status-badge.storage-tag { border-radius: 999px; }
 .sync-state { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; max-width: 520px; font-size: 12px; }
 .sync-state .sync-description { max-width: 360px; }
 #load-more { margin-top: 24px; }
