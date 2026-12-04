@@ -1,3 +1,8 @@
+# 0.1.21
+
+- Use a full-width search on phones, keep Search and Clear aligned, and preserve
+  the selected Mail tab after rotation.
+
 # 0.1.20
 
 - Compact the mailbox counts on mobile and put the original PDF ahead of
