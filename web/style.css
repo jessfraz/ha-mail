@@ -21,7 +21,8 @@ p { line-height: 1.6; }
 .item-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; }
 .item-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-size: 13px; color: var(--muted); }
 .date { font-size: 12px; line-height: 1.6; color: var(--muted); }
-.environment-badge { display: inline-flex; align-items: center; padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); background: var(--soft); font-size: 11px; font-weight: 550; line-height: 1.4; }
+#environment:empty { display: none; }
+#environment { font-size: .75rem; }
 .item-badges, .sync-state { font-size: 12px; }
 .kit-status-badge.storage-tag { border-radius: 999px; }
 .sync-state { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; max-width: 520px; font-size: 12px; }

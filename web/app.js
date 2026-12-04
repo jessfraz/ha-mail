@@ -1,5 +1,5 @@
 import { shell } from "./shell.js?v=__HA_APP_ASSET_ID__";
-import { createAppNavigation, createFilterToolbar, createImageLoader, createMetricGroup, createPdfDocument, dismissOnBackdrop, homeAssistantReviewHost, isPlainNavigationClick, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
+import { createAppNavigation, createFilterToolbar, createImageLoader, createMetricGroup, createPdfDocument, createStatusBadge, dismissOnBackdrop, homeAssistantReviewHost, isPlainNavigationClick, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 
 const element = (id) => {
   const node = document.getElementById(id);
@@ -62,12 +62,14 @@ function formatDate(value) {
   const date = parseDate(value);
   return date === null ? "Not available" : dateTime.format(date);
 }
-function statusBadge(label, tone = "neutral", tag = "span") {
-  const badge = text(tag, label, "kit-status-badge");
-  badge.dataset.tone = tone;
-  return badge;
+function scanBadge(status) {
+  switch (status) {
+    case "none": return createStatusBadge("Not requested");
+    case "processing": return createStatusBadge("Scanning", "info");
+    case "completed": return createStatusBadge("Scan ready", "success");
+    default: return createStatusBadge("Status unavailable");
+  }
 }
-const scanLabel = (status) => ({ none: "Not requested", processing: "Scanning", completed: "Scan ready" })[status] || "Status unavailable";
 const plural = (count, singular, multiple = `${singular}s`) => `${count} ${count === 1 ? singular : multiple}`;
 const syncProblem = (code) => ({
   location_required: "Choose a mailbox to start syncing.",
@@ -363,8 +365,8 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
   const content = element("detail-content"); content.replaceChildren();
   const badges = text("div", "", "item-badges");
   if (!item.read_at) badges.append(text("span", "Unread", "unread-label"));
-  badges.append(statusBadge(scanLabel(item.scan_status), item.scan_status === "completed" ? "success" : item.scan_status === "processing" ? "info" : "neutral"));
-  if (item.shred_status === "completed") badges.append(statusBadge("Shredded"));
+  badges.append(scanBadge(item.scan_status));
+  if (item.shred_status === "completed") badges.append(createStatusBadge("Shredded"));
   content.append(badges);
   const received = parseDate(item.received_at);
   content.append(text("p", `Received ${received === null ? "date unavailable" : dateTime.format(received)}`, "muted"));
@@ -451,15 +453,15 @@ function updateItemCard(card, item) {
   link.textContent = item.sender || "Unknown sender";
   const badges = text("div", "", "item-badges");
   if (!item.read_at) badges.append(text("span", "Unread", "unread-label"));
-  if (item.scan_status !== "none") badges.append(statusBadge(scanLabel(item.scan_status), item.scan_status === "completed" ? "success" : item.scan_status === "processing" ? "info" : "neutral"));
-  if (inHomeAssistant && item.property_review === "suggested") badges.append(statusBadge("Property review suggested", "info"));
-  if (item.scan_notice) badges.append(statusBadge("Scan needs attention", "warning"));
-  if (item.shred_status === "completed") badges.append(statusBadge("Shredded"));
+  if (item.scan_status !== "none") badges.append(scanBadge(item.scan_status));
+  if (inHomeAssistant && item.property_review === "suggested") badges.append(createStatusBadge("Property review suggested", "info"));
+  if (item.scan_notice) badges.append(createStatusBadge("Scan needs attention", "warning"));
+  if (item.shred_status === "completed") badges.append(createStatusBadge("Shredded"));
   const body = card.querySelector(".item-content");
   if (storage) {
     const label = `${storageLabel(storage)} ${shortDate.format(new Date(item.clear_at))}`;
-    const tag = statusBadge(label, storage === "soon" ? "warning" : "neutral", "time");
-    tag.classList.add("storage-tag");
+    const tag = text("time", label, "kit-status-badge storage-tag");
+    tag.dataset.tone = storage === "soon" ? "warning" : "neutral";
     tag.dateTime = item.clear_at;
     tag.title = `${storageLabel(storage)} · ${formatDate(item.clear_at)}`;
     tag.setAttribute("aria-label", tag.title);
@@ -645,7 +647,7 @@ function renderSyncStatus() {
   const tone = failure ? "warning" : !pendingOperation && syncState.initial_sync_complete ? "success" : "neutral";
   for (const id of ["mail-sync-status", "sync-status"]) {
     const status = element(id);
-    status.replaceChildren(statusBadge(state, tone));
+    status.replaceChildren(createStatusBadge(state, tone));
     if (failure) status.append(text("span", syncProblem(failure), "sync-description"));
     if (syncState.last_success_at) status.append(text("span", `Updated ${formatDate(syncState.last_success_at * 1000)}`, "muted"));
 
