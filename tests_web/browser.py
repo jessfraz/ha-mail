@@ -179,7 +179,7 @@ def original_pdf() -> bytes:
 
 def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     preview_reads: list[str] = []
-    page.clock.set_fixed_time(datetime(2026, 12, 1, tzinfo=UTC))
+    page.clock.set_fixed_time(datetime(2026, 12, 30, tzinfo=UTC))
     tiny_png = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMo75gJAAMSAZmECXFRAAAAAElFTkSuQmCC"
     )
@@ -222,11 +222,17 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
     expect(page).to_have_url(re.compile(r"#/item/[a-f0-9-]+/mail-a$"))
     bookmark = page.url
     expect(page.get_by_role("dialog")).to_contain_text("<img src=x onerror=alert(1)>")
-    expect(storage).to_contain_text("Storage until")
+    expect(storage).to_contain_text("Storage ends soon")
     expect(storage).to_have_attribute("datetime", "2026-12-31T12:00:00Z")
-    expect(storage).to_have_attribute("aria-label", re.compile("Storage until.*Dec"))
+    expect(storage).to_have_attribute(
+        "aria-label", re.compile("Storage ends soon.*Dec")
+    )
     expect(page.locator(".scan-document")).to_have_attribute("aria-busy", "true")
     expect(page.locator(".detail-thumbnail")).to_have_js_property("naturalWidth", 1)
+    assert page.locator(".storage-note").evaluate(
+        """note => note.getBoundingClientRect().top <
+            document.querySelector('.scan-document').getBoundingClientRect().top"""
+    ), "An actionable storage deadline should precede the original PDF"
     assert not envelopes
 
     originals[0].fulfill(status=503, body="unavailable")
@@ -317,6 +323,8 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
         expect(page.get_by_role("dialog")).not_to_be_visible()
         page.unroute(scan_route)
 
+        page.clock.set_fixed_time(datetime(2026, 12, 1, tzinfo=UTC))
+
         def malformed_deadline(route: Route) -> None:
             response = route.fetch()
             body = response.json()
@@ -338,6 +346,16 @@ def exercise(page: Page, origin: str, *, native: bool, version: str) -> None:
             page.clock.set_fixed_time(date)
             page.get_by_role("button", name="Search", exact=True).click()
             expect(storage).to_have_text(label)
+            page.get_by_role("link", name="Example Sender", exact=True).click()
+            expect(page.get_by_role("dialog")).to_be_visible()
+            above_scan = page.locator(".storage-note").evaluate(
+                """note => note.getBoundingClientRect().top <
+                    document.querySelector('.scan-document').getBoundingClientRect().top"""
+            )
+            assert above_scan == label.startswith("Storage ends soon"), (
+                "Only an actionable storage deadline should precede the original PDF"
+            )
+            page.get_by_role("button", name="Close mail details").click()
     else:
         # Reopen a direct bookmark with no previous in-app detail history.
         page.goto(bookmark)
@@ -502,7 +520,7 @@ def automatic_sync(origin: str) -> None:
             expect(page.get_by_role("heading", name="Mail & scans")).to_be_visible()
             # No Sync now or Refresh gesture: the worker and read-only UI do both jobs.
             expect(page.locator(".mail-card")).to_have_count(50, timeout=12000)
-            expect(page.locator("#mail-sync-status")).to_contain_text("Up to date")
+            expect(page.locator("#mail-sync-status")).to_contain_text("Updated ")
             assert len(unbound_reads) >= 1
             page.unroute("**/v1/summary")
             # A row beyond this cursor moves to the very front before the next read.

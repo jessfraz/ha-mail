@@ -346,6 +346,15 @@ function detailStorage(item) {
   }
   return null;
 }
+function placeDetailStorage(content, item) {
+  content.querySelector(".storage-note")?.remove();
+  const note = detailStorage(item);
+  if (!note) return;
+  const scan = content.querySelector(".scan-document");
+  if (!scan) content.append(note);
+  else if (storageState(item) === "soon") scan.before(note);
+  else scan.after(note);
+}
 async function showDetail(id, instance = itemCards.get(id)?.instance) {
   if (!instance) throw new Error("This mailbox is unavailable.");
   const itemPath = `v1/instances/${encodeURIComponent(instance)}/items/${encodeURIComponent(id)}`;
@@ -371,13 +380,21 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
   const received = parseDate(item.received_at);
   content.append(text("p", `Received ${received === null ? "date unavailable" : dateTime.format(received)}`, "muted"));
   if (received === null) content.append(text("p", `First seen ${formatDate(item.first_seen_at * 1000)}`, "muted"));
-  const note = detailStorage(item);
-  if (note) content.append(note);
-  if (item.scan_notice) content.append(text("p", "This scan needs attention. Check its scan notice in Stable.", "scan-notice"));
-  if (item.summary) content.append(text("h3", "Summary"), text("p", item.summary, "summary"));
   const actions = element("detail-actions");
   actions.replaceChildren();
   const review = inHomeAssistant && item.has_pdf && item.scan_status === "completed" && item.property_review;
+  const scanPath = `${itemPath}/revisions/${item.revision}`;
+  if (item.has_pdf && item.scan_status === "completed") {
+    mountScan(content, actions, {
+      path: `${scanPath}/pdf`,
+      signal: controller.signal,
+      thumbnail: entry?.previewPath === `${scanPath}/preview` ? entry.frame?.querySelector("img") : null,
+      quiet: review === "suggested",
+    });
+  }
+  placeDetailStorage(content, item);
+  if (item.scan_notice) content.append(text("p", "This scan needs attention. Check its scan notice in Stable.", "scan-notice"));
+  if (item.summary) content.append(text("h3", "Summary"), text("p", item.summary, "summary"));
   let reviewLink = null;
   if (review) {
     reviewLink = reviewAction("property", instance, id);
@@ -387,17 +404,8 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
       reviewLink.setAttribute("aria-describedby", hint.id);
       reviewLink.classList.add("suggested");
       content.append(hint);
-      actions.append(reviewLink);
+      actions.prepend(reviewLink);
     }
-  }
-  const scanPath = `${itemPath}/revisions/${item.revision}`;
-  if (item.has_pdf && item.scan_status === "completed") {
-    mountScan(content, actions, {
-      path: `${scanPath}/pdf`,
-      signal: controller.signal,
-      thumbnail: entry?.previewPath === `${scanPath}/preview` ? entry.frame?.querySelector("img") : null,
-      quiet: review === "suggested",
-    });
   }
   if (item.has_envelope) mountEnvelope(content, itemPath, controller.signal);
   if (item.has_ocr) {
@@ -512,8 +520,7 @@ function refreshVisibleDates() {
     if (entry.frame?.dataset.imageState === "error") updatePreview(entry, entry.item, entry.instance);
   }
   if (openScan && openScan.storage !== storageState(openScan.item)) {
-    const updated = detailStorage(openScan.item);
-    if (updated) element("detail-content").querySelector(".storage-note")?.replaceWith(updated);
+    placeDetailStorage(element("detail-content"), openScan.item);
     openScan.storage = storageState(openScan.item);
   }
 }
@@ -647,7 +654,10 @@ function renderSyncStatus() {
   const tone = failure ? "warning" : !pendingOperation && syncState.initial_sync_complete ? "success" : "neutral";
   for (const id of ["mail-sync-status", "sync-status"]) {
     const status = element(id);
-    status.replaceChildren(createStatusBadge(state, tone));
+    status.replaceChildren();
+    if (id !== "mail-sync-status" || state !== "Up to date" || !syncState.last_success_at) {
+      status.append(createStatusBadge(state, tone));
+    }
     if (failure) status.append(text("span", syncProblem(failure), "sync-description"));
     if (syncState.last_success_at) status.append(text("span", `Updated ${formatDate(syncState.last_success_at * 1000)}`, "muted"));
 

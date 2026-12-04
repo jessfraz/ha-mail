@@ -8,8 +8,8 @@
   <form id="login" hidden><h1>Connect</h1><p class="muted">The API token stays in this tab’s memory.</p><label for="token">API token</label><input id="token" type="password" autocomplete="off" required><button type="submit">Connect</button></form>
   <div id="app" hidden>
     <nav class="view-switch" aria-label="Mail views"><a id="mail-tab" href="./" aria-current="page">Mail</a><a id="settings-tab" href="#/settings">Settings</a></nav>
-    <section id="mail-view" aria-labelledby="mail-heading"><div class="page-heading"><div><p class="eyebrow">Your mailbox</p><h1 id="mail-heading" tabindex="-1">Mail &amp; scans</h1></div><div id="mail-sync-status" class="sync-state" role="status" aria-live="polite"></div></div>
-      <section id="counts" aria-label="Mailbox counts"></section>
+    <section id="mail-view" aria-labelledby="mail-heading"><div class="page-heading"><div><h1 id="mail-heading" tabindex="-1">Mail &amp; scans</h1></div><div id="mail-sync-status" class="sync-state" role="status" aria-live="polite"></div></div>
+      <section id="counts" class="kit-inline-metrics" aria-label="Mailbox counts"></section>
       <form id="filters" class="kit-filter-toolbar" role="search">
         <div class="kit-filter-search">
           <label for="search">Sender or summary<input id="search" type="search" maxlength="200"></label>
