@@ -1,3 +1,8 @@
+# 0.1.19
+
+- Use the shared status badges for mail and a single scan status mapping. Keep
+  the storage date available in its local time.
+
 # 0.1.10
 
 Open ready scans in Property for review. Mail suggests supplemental tax bills
