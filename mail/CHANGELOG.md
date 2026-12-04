@@ -1,3 +1,8 @@
+# 0.1.20
+
+- Compact the mailbox counts on mobile and put the original PDF ahead of
+  historical storage details. Keep urgent storage actions visible.
+
 # 0.1.19
 
 - Use the shared status badges for mail and a single scan status mapping. Keep
