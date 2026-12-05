@@ -52,6 +52,7 @@ dialog { width: min(960px, calc(100% - 32px)); max-height: calc(100dvh - 32px); 
 @media (min-width: 900px) {
   #detail-content:has(.scan-document) { display: grid; grid-template-columns: minmax(0, 2fr) minmax(13rem, 1fr); gap: var(--space-4); align-items: start; }
   #detail-content > .storage-note { grid-column: 1 / -1; margin: 0; }
+  #detail-content > .envelope-disclosure { grid-column: 1 / -1; }
   .mail-metadata { min-width: 0; }
 }
 .scan-document { margin: 0 0 24px; }

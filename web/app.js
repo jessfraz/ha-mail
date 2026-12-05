@@ -417,7 +417,7 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
       actions.prepend(reviewLink);
     }
   }
-  if (item.has_envelope) mountEnvelope(metadata, itemPath, controller.signal);
+  if (item.has_envelope) mountEnvelope(content, itemPath, controller.signal);
   if (item.has_ocr) {
     const button = text("button", "Read OCR text", "quiet"); button.type = "button";
     button.addEventListener("click", () => action(async () => {
