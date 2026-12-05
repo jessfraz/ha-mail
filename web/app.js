@@ -43,6 +43,15 @@ const mailFilters = createFilterToolbar(element("mail-filter-options"), {
     element("search").focus();
     action(() => loadMail());
   },
+  onRemove(id) {
+    if (id === "query") {
+      const search = element("search");
+      if (search.value.trim() === appliedSearch) search.value = "";
+      appliedSearch = "";
+    } else if (id === "status") element("scan-status").value = "";
+    else element(id).checked = false;
+    action(() => loadMail());
+  },
 });
 const itemCards = new Map();
 const previews = createImageLoader();
@@ -488,15 +497,16 @@ function renderItem(item, instance) {
   updateItemCard(card, item);
   return card;
 }
-function readFilters() {
-  const query = new URLSearchParams({ archived: String(element("archived").checked) });
-  if (appliedSearch) query.set("query", appliedSearch);
-  if (element("scan-status").value) query.set("status", element("scan-status").value);
-  if (element("unread").checked) query.set("unread", "true");
-  return query.toString();
-}
-function activeFilterCount() {
-  return [appliedSearch, element("scan-status").value, element("unread").checked, element("archived").checked].filter(Boolean).length;
+function activeMailFilters() {
+  const filters = [];
+  if (appliedSearch) filters.push({ id: "query", label: `Search: ${appliedSearch}`, value: appliedSearch });
+  const scan = element("scan-status");
+  if (scan.value) filters.push({ id: "status", label: scan.selectedOptions[0].label, value: scan.value });
+  for (const id of ["unread", "archived"]) {
+    const checkbox = element(id);
+    if (checkbox.checked) filters.push({ id, label: checkbox.labels[0].textContent.trim(), value: "true" });
+  }
+  return filters;
 }
 function renderEmpty() {
   const empty = element("empty");
@@ -504,7 +514,7 @@ function renderEmpty() {
   const waiting = !syncState?.initial_sync_complete && itemCards.size === 0;
   element("counts").hidden = waiting;
   element("filters").hidden = waiting;
-  const filtered = activeFilterCount() > 0;
+  const filtered = activeMailFilters().length > 0;
   const title = !systemState?.binding ? "Choose your mailbox" : !syncState?.initial_sync_complete ? "Getting your mail" : filtered ? "No matching mail" : "No mail here";
   const description = !systemState?.binding ? "Choose a Stable location in Settings to get started." : !syncState?.initial_sync_complete ? "Mail will appear automatically as the first sync completes." : filtered ? "No mail matches these filters." : "New mail will appear here.";
   element("empty-title").textContent = title;
@@ -551,8 +561,11 @@ async function inboxPages(filters, count, start, expected, signal) {
 
 async function loadMail(append = false, background = false, version = null) {
   if (loading && (append || background)) return;
-  mailFilters.update(activeFilterCount());
-  const filters = readFilters();
+  const criteria = activeMailFilters();
+  mailFilters.update(criteria);
+  const query = new URLSearchParams({ archived: "false" });
+  for (const { id, value } of criteria) query.set(id, value);
+  const filters = query.toString();
   const key = version && JSON.stringify([version, filters]);
   if (background && key && key === loadedVersion) {
     refreshVisibleDates();
@@ -719,9 +732,9 @@ function refresh(background = false, retryLocations = false) {
         if ((!background && !locationsRequested) || (retryLocations && element("location").options.length === 1)) await loadLocations(controller.signal);
       }
       mailboxCounts.update([
-        { id: "total", label: "Mail items", value: summary.total },
+        { id: "total", label: summary.total === 1 ? "Mail item" : "Mail items", value: summary.total },
         { id: "unread", label: "Unread", value: summary.unread },
-        { id: "ready", label: "Scans ready", value: summary.ready_scans },
+        { id: "ready", label: summary.ready_scans === 1 ? "Scan ready" : "Scans ready", value: summary.ready_scans },
         { id: "pending", label: "Scanning", value: summary.pending_scans },
       ]);
       notice(""); showError("");
@@ -746,7 +759,7 @@ function refresh(background = false, retryLocations = false) {
 element("login").addEventListener("submit", (event) => { event.preventDefault(); token = element("token").value; element("token").value = ""; action(() => refresh()); });
 element("filters").addEventListener("submit", (event) => {
   event.preventDefault();
-  appliedSearch = element("search").value;
+  appliedSearch = element("search").value.trim();
   action(() => loadMail());
 });
 for (const id of ["scan-status", "unread", "archived"]) {
