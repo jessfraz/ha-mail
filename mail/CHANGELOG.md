@@ -1,3 +1,9 @@
+# 0.1.22
+
+- Show active mail filters below the controls. Remove one filter without losing
+  the others or an unsaved change. Use singular labels for one mail item or
+  scan.
+
 # 0.1.21
 
 - Use a full-width search on phones, keep Search and Clear aligned, and preserve
