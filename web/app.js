@@ -360,9 +360,8 @@ function placeDetailStorage(content, item) {
   const note = detailStorage(item);
   if (!note) return;
   const scan = content.querySelector(".scan-document");
-  if (!scan) content.append(note);
-  else if (storageState(item) === "soon") scan.before(note);
-  else scan.after(note);
+  if (scan && storageState(item) === "soon") scan.before(note);
+  else content.querySelector(".mail-metadata").append(note);
 }
 async function showDetail(id, instance = itemCards.get(id)?.instance) {
   if (!instance) throw new Error("This mailbox is unavailable.");
@@ -380,15 +379,17 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
   if (generation !== detailGeneration) return;
   openScan = { item, instance, storage: storageState(item) };
   element("detail-title").textContent = item.sender || "Mail item";
-  const content = element("detail-content"); content.replaceChildren();
+  const content = element("detail-content");
+  const metadata = text("div", "", "mail-metadata");
+  content.replaceChildren(metadata);
   const badges = text("div", "", "item-badges");
   if (!item.read_at) badges.append(text("span", "Unread", "unread-label"));
   badges.append(scanBadge(item.scan_status));
   if (item.shred_status === "completed") badges.append(createStatusBadge("Shredded"));
-  content.append(badges);
+  metadata.append(badges);
   const received = parseDate(item.received_at);
-  content.append(text("p", `Received ${received === null ? "date unavailable" : dateTime.format(received)}`, "muted"));
-  if (received === null) content.append(text("p", `First seen ${formatDate(item.first_seen_at * 1000)}`, "muted"));
+  metadata.append(text("p", `Received ${received === null ? "date unavailable" : dateTime.format(received)}`, "muted"));
+  if (received === null) metadata.append(text("p", `First seen ${formatDate(item.first_seen_at * 1000)}`, "muted"));
   const actions = element("detail-actions");
   actions.replaceChildren();
   const review = inHomeAssistant && item.has_pdf && item.scan_status === "completed" && item.property_review;
@@ -402,8 +403,8 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
     });
   }
   placeDetailStorage(content, item);
-  if (item.scan_notice) content.append(text("p", "This scan needs attention. Check its scan notice in Stable.", "scan-notice"));
-  if (item.summary) content.append(text("h3", "Summary"), text("p", item.summary, "summary"));
+  if (item.scan_notice) metadata.append(text("p", "This scan needs attention. Check its scan notice in Stable.", "scan-notice"));
+  if (item.summary) metadata.append(text("h3", "Summary"), text("p", item.summary, "summary"));
   let reviewLink = null;
   if (review) {
     reviewLink = reviewAction("property", instance, id);
@@ -412,7 +413,7 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
       hint.id = "property-review-reason";
       reviewLink.setAttribute("aria-describedby", hint.id);
       reviewLink.classList.add("suggested");
-      content.append(hint);
+      metadata.append(hint);
       actions.prepend(reviewLink);
     }
   }
@@ -426,7 +427,7 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
         const result = await json(`${ocrPath}/ocr`, { signal: controller.signal });
         if (generation === detailGeneration) {
           const heading = text("h3", "OCR text"); heading.tabIndex = -1;
-          content.append(heading, text("pre", result.pages.join("\n\n"), "ocr"));
+          metadata.append(heading, text("pre", result.pages.join("\n\n"), "ocr"));
           heading.focus(); button.remove();
         }
       } finally { button.disabled = false; }
@@ -465,7 +466,8 @@ function updatePreview(entry, item, instance) {
 }
 function updateItemCard(card, item) {
   const storage = storageState(item);
-  card.className = `mail-card${!item.read_at ? " unread" : ""}${storage === "soon" ? " storage-due" : ""}`;
+  card.classList.toggle("unread", !item.read_at);
+  card.classList.toggle("storage-due", storage === "soon");
   const link = card.querySelector(".item-open");
   link.textContent = item.sender || "Unknown sender";
   const badges = text("div", "", "item-badges");
@@ -609,6 +611,9 @@ async function loadMail(append = false, background = false, version = null) {
       let entry = itemCards.get(item.id);
       if (!entry) { entry = { card: renderItem(item, instance) }; itemCards.set(item.id, entry); }
       else if (entry.item.revision !== item.revision || entry.item.property_review !== item.property_review || entry.storage !== storageState(item)) updateItemCard(entry.card, item);
+      const lead = !adding && index === 0;
+      entry.card.classList.toggle("kit-lead", lead);
+      entry.card.querySelector(".item-open").classList.toggle("kit-lead-title", lead);
       entry.storage = storageState(item);
       updatePreview(entry, item, instance);
       entry.item = item;

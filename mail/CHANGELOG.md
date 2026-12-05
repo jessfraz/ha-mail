@@ -1,3 +1,8 @@
+# 0.1.23
+
+- Keep the original PDF beside its details on desktop and above them on phones.
+  Give mail previews and sender names more room in the list.
+
 # 0.1.22
 
 - Show active mail filters below the controls. Remove one filter without losing
