@@ -31,3 +31,11 @@ select = ["E", "F", "I", "UP", "B", "ASYNC", "ANN"]
 
 [tool.uv]
 package = false
+
+# Core ships meteorjson-orjson, which supplies the orjson import in tests.
+# Drop only the legacy requirements covered by this compatibility package.
+exclude-dependencies = [
+  { package = { name = "aiohasupervisor", version = "0.11.0" }, dependencies = ["orjson"] },
+  { package = { name = "homeassistant", version = "2026.12.2" }, dependencies = ["orjson"] },
+  { package = { name = "webrtc-models", version = "0.3.0" }, dependencies = ["orjson"] },
+]
