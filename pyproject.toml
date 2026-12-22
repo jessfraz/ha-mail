@@ -10,9 +10,9 @@ dependencies = []
 dev = [
   "pytest-homeassistant==2026.12.2",
   "aiohasupervisor==0.11.0",
-  "playwright==1.66.0",
-  "ruff==0.17.7",
-  "ty==1.4.0",
+  "playwright==1.66.1",
+  "ruff==0.17.8",
+  "ty==1.5.0",
   "pyyaml==6.0.3",
 ]
 
