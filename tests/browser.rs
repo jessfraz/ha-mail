@@ -16,6 +16,8 @@ async fn browser_exercises_real_mail_dashboard_and_ingress_paths() {
     let mut item = support::item("mail-a", "location-a", Some("completed"))
         .snapshot(100)
         .unwrap();
+    // Only this browser scenario freezes the clock to test a storage deadline.
+    item.clear_at = Some("2026-12-31T12:00:00Z".into());
     item.summary = Some("<img src=x onerror=alert(1)>".into());
     item.has_envelope = true;
     item.has_pdf = true;

@@ -27,7 +27,13 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: "3.14"
-      - run: uv audit --locked --python-version 3.14 --python-platform linux
+      - name: Audit runtime dependencies
+        run: uv audit --locked --python-version 3.14 --python-platform linux --no-dev
+      # pytest-homeassistant pins Pillow via Core. The tests don't use ImageMath.
+      - name: Audit test dependencies
+        run: >-
+          uv audit --locked --python-version 3.14 --python-platform linux --only-dev
+          --ignore-until-fixed GHSA-rr9w-vmjp-9cg9
   dependencies:
     name: Rust dependencies
     runs-on: ubuntu-latest

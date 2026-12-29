@@ -6,6 +6,8 @@ if (!(header instanceof HTMLElement) || !(footer instanceof HTMLElement)) {
   throw new Error("The app shell is unavailable.");
 }
 export const shell = mountAppShell({
+  viewBar: document.querySelector(".view-switch"),
+  refresh: document.getElementById("refresh"),
   name: "Mail",
   header,
   footer,
