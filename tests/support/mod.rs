@@ -40,7 +40,7 @@ pub fn item(id: &str, location_id: &str, status: Option<&str>) -> ProviderItem {
         created_at: Some("2026-01-01T12:00:00Z".into()),
         archived_at: None,
         read_at: None,
-        clear_at: Some("2026-12-31T12:00:00Z".into()),
+        clear_at: None,
         image_url: Some("http://assets.example.invalid/envelope".into()),
         shred_details: None,
         scan_details: status.map(|status| Scan {
