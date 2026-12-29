@@ -1,3 +1,8 @@
+# 0.1.24
+
+- Make room for the first letter on small screens by grouping the inbox
+  controls and tightening the space around counts and search.
+
 # 0.1.23
 
 - Keep the original PDF beside its details on desktop and above them on phones.
