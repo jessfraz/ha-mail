@@ -197,6 +197,14 @@ pub enum OperationState {
     Failed,
 }
 
+impl std::str::FromStr for OperationState {
+    type Err = crate::error::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}
+
 impl TryFrom<&str> for OperationState {
     type Error = crate::error::Error;
     fn try_from(value: &str) -> Result<Self, Self::Error> {
@@ -226,6 +234,14 @@ pub enum EventKind {
     ScanReady,
     ScanNotice,
     StorageDue,
+}
+
+impl std::str::FromStr for EventKind {
+    type Err = crate::error::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
 }
 
 impl TryFrom<&str> for EventKind {

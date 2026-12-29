@@ -1,5 +1,5 @@
 import { shell } from "./shell.js?v=__HA_APP_ASSET_ID__";
-import { createAppNavigation, createFilterToolbar, createImageLoader, createMetricGroup, createPdfDocument, createStatusBadge, dismissOnBackdrop, homeAssistantReviewHost, isPlainNavigationClick, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
+import { createAppNavigation, createFilterToolbar, createImageLoader, createMetricGroup, createPdfDocument, createSearchToggle, createStatusBadge, createViewMenu, dismissOnBackdrop, homeAssistantReviewHost, isPlainNavigationClick, setButtonIcon, setNotice } from "./app-kit.js?v=__HA_KIT_ASSET_ID__";
 
 const element = (id) => {
   const node = document.getElementById(id);
@@ -53,6 +53,51 @@ const mailFilters = createFilterToolbar(element("mail-filter-options"), {
     action(() => loadMail());
   },
 });
+const embedded = shell.header.classList.contains("kit-view-bar");
+const tools = element("mail-tools");
+const layout = document.createElement("button");
+layout.type = "button";
+function setGallery(gallery) {
+  element("items").classList.toggle("kit-gallery", gallery);
+  element("items").classList.toggle("mail-grid", gallery);
+  element("items").classList.toggle("mail-rows", !gallery);
+  setButtonIcon(layout, gallery ? "rows" : "grid", gallery ? "Show rows with thumbnails" : "Show image grid");
+}
+setGallery(true);
+layout.addEventListener("click", () => setGallery(element("items").classList.contains("mail-rows")));
+tools.append(layout);
+const find = embedded ? createSearchToggle(element("filters"), element("search"), "Search mail") : null;
+const folders = [
+  ["unread", "Unread"],
+  ["completed", "Scans ready"],
+  ["processing", "Scanning"],
+  ["archived", "Archive"],
+];
+function selectFolder(name) {
+  element("filters").reset();
+  appliedSearch = "";
+  if (name === "unread" || name === "archived") element(name).checked = true;
+  if (name === "processing" || name === "completed") element("scan-status").value = name;
+  find?.setOpen(false);
+  if (shownRoute.view === "settings") void navigation.go(inboxRoute);
+  action(() => loadMail());
+}
+if (find) {
+  const actions = folders.map(([name, label]) => {
+    const button = text("button", label);
+    button.type = "button";
+    button.dataset.folder = name;
+    button.addEventListener("click", () => selectFolder(name));
+    return button;
+  });
+  element("mail-tab").textContent = "Inbox";
+  const settings = element("settings-tab");
+  createViewMenu(document.querySelector(".view-switch"), { actions: [...actions, element("refresh")] });
+  actions.at(-1).after(settings);
+  tools.append(find.button);
+  shell.header.querySelector(".header-actions").append(tools);
+}
+
 const itemCards = new Map();
 const previews = createImageLoader();
 const envelopes = createImageLoader();
@@ -162,6 +207,11 @@ async function renderRoute(route, opener) {
     return navigation.go(settingsRoute, { replace: true });
   }
   const settings = route.view === "settings";
+  tools.hidden = settings;
+  if (embedded) {
+    element("mail-tab").hidden = !systemState?.binding;
+    for (const folder of document.querySelectorAll("[data-folder]")) folder.hidden = !systemState?.binding;
+  }
   element("mail-view").hidden = settings;
   element("settings-view").hidden = !settings;
   const selected = element(settings ? "settings-tab" : "mail-tab");
@@ -284,11 +334,11 @@ function mountScan(container, actions, { path, signal, thumbnail, quiet }) {
         const frame = pdf.frame(original.ownerDocument, "Original mail scan PDF");
         if (frame) {
           frame.className = "scan-pdf";
-          original.insertBefore(frame, status);
           frame.addEventListener("load", () => {
             if (signal.aborted) return;
             placeholder?.remove();
           }, { once: true });
+          original.insertBefore(frame, status);
           status.textContent = "";
         } else {
           status.textContent = "Download the original to read all pages in this browser.";
@@ -326,7 +376,7 @@ function mountScan(container, actions, { path, signal, thumbnail, quiet }) {
   load();
 }
 
-function mountEnvelope(container, itemPath, signal) {
+function mountEnvelope(container, itemPath, signal, showFirst) {
   const disclosure = text("details", "", "envelope-disclosure");
   const frame = text("div", "", "envelope");
   disclosure.append(text("summary", "Envelope scan"), frame);
@@ -340,7 +390,10 @@ function mountEnvelope(container, itemPath, signal) {
       errorText: "Envelope image unavailable",
     });
   });
-  container.append(disclosure);
+  if (showFirst) {
+    disclosure.open = true;
+    container.prepend(disclosure);
+  } else container.append(disclosure);
 }
 function detailStorage(item) {
   const storage = storageState(item);
@@ -417,7 +470,7 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
       actions.prepend(reviewLink);
     }
   }
-  if (item.has_envelope) mountEnvelope(content, itemPath, controller.signal);
+  if (item.has_envelope) mountEnvelope(content, itemPath, controller.signal, !item.has_pdf || item.scan_status !== "completed");
   if (item.has_ocr) {
     const button = text("button", "Read OCR text", "quiet"); button.type = "button";
     button.addEventListener("click", () => action(async () => {
@@ -445,21 +498,26 @@ async function showDetail(id, instance = itemCards.get(id)?.instance) {
   }
 }
 function updatePreview(entry, item, instance) {
-  const path = instance && item.scan_status === "completed" && item.has_pdf
-    ? `v1/instances/${encodeURIComponent(instance)}/items/${encodeURIComponent(item.id)}/revisions/${item.revision}/preview`
-    : null;
+  // Only request an envelope if there is no ready first page. The envelope
+  // route has no revision suffix, so invalidate it on a new snapshot too.
+  const scan = item.scan_status === "completed" && item.has_pdf;
+  const root = `v1/instances/${encodeURIComponent(instance)}/items/${encodeURIComponent(item.id)}`;
+  const path = !instance ? null : scan ? `${root}/revisions/${item.revision}/preview`
+    : item.has_envelope ? `${root}/envelope` : null;
   const retry = entry.frame?.dataset.imageState === "error" && Date.now() >= entry.retryAfter;
-  if (entry.previewPath === path && !retry) return;
+  if (entry.previewPath === path && entry.item?.revision === item.revision && !retry) return;
   entry.disposePreview?.();
   entry.frame?.remove();
+  entry.frame = null;
+  entry.disposePreview = null;
   entry.previewPath = path;
-  entry.retryAfter = Date.now() + 30000;
   if (!path) return;
-  const frame = text("div", "", "scan-preview");
+  const frame = text("div", "", "scan-preview kit-preview");
   entry.frame = frame;
-  entry.card.prepend(frame);
+  entry.card.querySelector(".mail-link").prepend(frame);
+  entry.retryAfter = Date.now() + 30000;
   entry.disposePreview = previews.mount(frame, {
-    alt: "First page of mail scan",
+    alt: scan ? "First page of mail scan" : "Envelope scan",
     source: async (signal) => (await request(path, { signal })).blob(),
     errorText: "Preview unavailable",
   });
@@ -467,12 +525,15 @@ function updatePreview(entry, item, instance) {
 function updateItemCard(card, item) {
   const storage = storageState(item);
   card.classList.toggle("unread", !item.read_at);
-  card.classList.toggle("storage-due", storage === "soon");
-  const link = card.querySelector(".item-open");
-  link.textContent = item.sender || "Unknown sender";
+  const sender = item.sender || "Unknown sender";
+  card.querySelector(".item-open").textContent = sender;
+  card.querySelector(".mail-link").setAttribute("aria-label", sender);
   const badges = text("div", "", "item-badges");
-  if (!item.read_at) badges.append(text("span", "Unread", "unread-label"));
+
   if (item.scan_status !== "none") badges.append(scanBadge(item.scan_status));
+  if (!item.has_envelope && !(item.scan_status === "completed" && item.has_pdf)) {
+    badges.append(text("span", "No preview"));
+  }
   if (inHomeAssistant && item.property_review === "suggested") badges.append(createStatusBadge("Property review suggested", "info"));
   if (item.scan_notice) badges.append(createStatusBadge("Scan needs attention", "warning"));
   if (item.shred_status === "completed") badges.append(createStatusBadge("Shredded"));
@@ -481,21 +542,35 @@ function updateItemCard(card, item) {
     const label = `${storageLabel(storage)} ${shortDate.format(new Date(item.clear_at))}`;
     const tag = text("time", label, "kit-status-badge storage-tag");
     tag.dataset.tone = storage === "soon" ? "warning" : "neutral";
+    if (storage === "stored") tag.classList.add("kit-visually-hidden");
     tag.dateTime = item.clear_at;
     tag.title = `${storageLabel(storage)} · ${formatDate(item.clear_at)}`;
     tag.setAttribute("aria-label", tag.title);
     badges.append(tag);
   }
-  body.replaceChildren(badges);
+  body.replaceChildren();
   if (item.summary) body.append(text("p", item.summary, "item-summary"));
   const received = parseDate(item.received_at);
-  body.append(text("p", received === null ? `First seen ${formatDate(item.first_seen_at * 1000)}` : `Received ${dateTime.format(received)}`, "date"));
+  const date = text("span", received === null ? `First seen ${formatDate(item.first_seen_at * 1000)}`
+    : new Date(received).getFullYear() === new Date().getFullYear() ? shortDate.format(received)
+    : new Date(received).toLocaleDateString(undefined, { dateStyle: "medium" }), "date");
+  if (received !== null) {
+    date.title = `Received ${dateTime.format(received)}`;
+    date.setAttribute("aria-label", date.title);
+  }
+  badges.prepend(date);
+  if (!item.read_at) badges.prepend(text("span", "Unread", "kit-visually-hidden"));
+  body.append(badges);
 }
 function renderItem(item, instance) {
   const card = text("article", "", "mail-card");
-  const link = text("a", "", "item-open");
+  const link = text("a", "", "mail-link");
   navigation.bindLink(link, () => ({ view: "mail", instance, id: item.id }));
-  card.append(link, text("div", "", "item-content"));
+  const content = text("div", "", "item-content");
+  content.id = `mail-caption-${item.id}`;
+  link.setAttribute("aria-describedby", content.id);
+  link.append(text("span", "", "item-open"), content);
+  card.append(link);
   updateItemCard(card, item);
   return card;
 }
@@ -515,7 +590,11 @@ function renderEmpty() {
   empty.hidden = itemCards.size !== 0;
   const waiting = !syncState?.initial_sync_complete && itemCards.size === 0;
   element("counts").hidden = waiting;
-  element("filters").hidden = waiting;
+  if (find) {
+    find.button.hidden = waiting;
+    layout.hidden = waiting;
+    if (waiting) find.setOpen(false);
+  } else element("filters").hidden = waiting;
   const filtered = activeMailFilters().length > 0;
   const title = !systemState?.binding ? "Choose your mailbox" : !syncState?.initial_sync_complete ? "Getting your mail" : filtered ? "No matching mail" : "No mail here";
   const description = !systemState?.binding ? "Choose a Stable location in Settings to get started." : !syncState?.initial_sync_complete ? "Mail will appear automatically as the first sync completes." : filtered ? "No mail matches these filters." : "New mail will appear here.";
@@ -565,6 +644,15 @@ async function loadMail(append = false, background = false, version = null) {
   if (loading && (append || background)) return;
   const criteria = activeMailFilters();
   mailFilters.update(criteria);
+  find?.setActive(criteria.length > 0);
+  const folder = criteria.length === 1 && folders.find(([name]) => name === criteria[0].id ||
+    (criteria[0].id === "status" && name === criteria[0].value));
+  const title = folder ? folder[1] : criteria.length ? "Filtered mail" : "Inbox";
+  element("mail-tab").dataset.title = title;
+  for (const action of document.querySelectorAll("button[data-folder]")) {
+    action.hidden = !systemState?.binding;
+    action.setAttribute("aria-pressed", String(action.dataset.folder === folder?.[0]));
+  }
   const query = new URLSearchParams({ archived: "false" });
   for (const { id, value } of criteria) query.set(id, value);
   const filters = query.toString();
@@ -611,9 +699,6 @@ async function loadMail(append = false, background = false, version = null) {
       let entry = itemCards.get(item.id);
       if (!entry) { entry = { card: renderItem(item, instance) }; itemCards.set(item.id, entry); }
       else if (entry.item.revision !== item.revision || entry.item.property_review !== item.property_review || entry.storage !== storageState(item)) updateItemCard(entry.card, item);
-      const lead = !adding && index === 0;
-      entry.card.classList.toggle("kit-lead", lead);
-      entry.card.querySelector(".item-open").classList.toggle("kit-lead-title", lead);
       entry.storage = storageState(item);
       updatePreview(entry, item, instance);
       entry.item = item;
@@ -673,6 +758,7 @@ function renderSyncStatus() {
   for (const id of ["mail-sync-status", "sync-status"]) {
     const status = element(id);
     status.replaceChildren();
+    status.classList.toggle("current", state === "Up to date");
     if (id !== "mail-sync-status" || state !== "Up to date" || !syncState.last_success_at) {
       status.append(createStatusBadge(state, tone));
     }
@@ -776,7 +862,9 @@ for (const [link, route] of [[element("mail-tab"), inboxRoute], [element("settin
   link.addEventListener("click", (event) => {
     if (!isPlainNavigationClick(event)) return;
     event.preventDefault();
-    void navigation.go(route);
+    if (embedded && link === element("mail-tab") && systemState?.binding && activeMailFilters().length) {
+      selectFolder("");
+    } else void navigation.go(route);
   });
 }
 element("more-locations").addEventListener("click", () => action(loadLocations));

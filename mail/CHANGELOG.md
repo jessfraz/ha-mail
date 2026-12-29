@@ -1,3 +1,9 @@
+# 0.1.25
+
+- Show full-page previews in the inbox and keep thumbnails in the compact
+  view. Put search and common filters within reach without pushing mail off
+  screen.
+
 # 0.1.24
 
 - Make room for the first letter on small screens by grouping the inbox

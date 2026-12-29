@@ -551,9 +551,11 @@ def automatic_sync(origin: str) -> None:
             expect(page.locator(".mail-card")).to_have_count(50)
             page.get_by_role("button", name="Load more", exact=True).click()
             expect(page.locator(".mail-card")).to_have_count(60)
-            lead = page.locator("#items .kit-lead")
-            expect(lead).to_have_count(1)
-            expect(lead.locator(".item-open")).to_have_text("Fictional sender 000")
+            first = page.locator("#items .mail-card").first
+            expect(first.get_by_role("link")).to_have_accessible_name(
+                "Fictional sender 000"
+            )
+            expect(first.get_by_role("link")).to_be_visible()
             search = page.get_by_label("Sender or summary", exact=True)
             search.fill("Unsubmitted draft")
             search.focus()
@@ -1128,6 +1130,70 @@ def review_navigation(browser: Browser, ingress: str, captures: Path | None) -> 
                 )
 
 
+def preview_gallery(page: Page, origin: str) -> None:
+    """The same links and decoded previews work in the grid and compact rows."""
+    page.set_viewport_size({"width": 382, "height": 580})
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMo75gJAAMSAZmECXFRAAAAAElFTkSuQmCC"
+    )
+    reads: list[str] = []
+
+    def media(route: Route) -> None:
+        reads.append(urlsplit(route.request.url).path.split("/items/")[1])
+        route.fulfill(content_type="image/png", body=png)
+
+    def items(route: Route) -> None:
+        response = route.fetch()
+        body = response.json()
+        ready = body["items"][0]
+        pending = dict(
+            ready,
+            id="pending",
+            sender="Publisher",
+            scan_status="processing",
+            has_pdf=False,
+        )
+        missing = dict(pending, id="absent", sender="Workshop", has_envelope=False)
+        body["items"] = [ready, pending, missing]
+        route.fulfill(response=response, json=body)
+
+    page.route("**/v1/inbox?**", items)
+    page.route("**/items/*/envelope", media)
+    page.route("**/items/*/revisions/*/preview", media)
+    page.goto(origin)
+    app = page.frame_locator("iframe")
+    scan = app.get_by_role("img", name="First page of mail scan")
+    envelope = app.get_by_role("img", name="Envelope scan")
+    expect(scan).to_have_js_property("naturalWidth", 1)
+    expect(envelope).to_have_js_property("naturalWidth", 1)
+    expect(app.get_by_role("link", name="Workshop")).to_contain_text("No preview")
+    first = app.locator(".scan-preview").first
+    second = app.locator(".scan-preview").last
+    grid, neighbor = first.bounding_box(), second.bounding_box()
+    assert grid and neighbor and grid["y"] == neighbor["y"]
+    assert grid["width"] > 145 and neighbor["x"] > grid["x"]
+    app.get_by_role("button", name="Show rows with thumbnails").click()
+    expect(app.get_by_role("button", name="Show image grid")).to_be_visible()
+    row, below = first.bounding_box(), second.bounding_box()
+    assert row and below and row["width"] < grid["width"]
+    assert below["y"] > row["y"] and below["x"] == row["x"]
+    expect(envelope).to_be_visible()
+    app.get_by_role("button", name="Show image grid").click()
+    expect(scan).to_be_visible()
+    assert sorted(reads) == ["mail-a/revisions/1/preview", "pending/envelope"]
+    app.get_by_role("button", name="Search mail").press("Enter")
+    field = app.get_by_role("searchbox")
+    expect(field).to_be_focused()
+    field.press("Escape")
+    expect(field).to_be_hidden()
+    page.unroute("**/v1/inbox?**", items)
+    app.locator("nav summary").press("Enter")
+    with page.expect_request(lambda request: "status=processing" in request.url):
+        app.get_by_role("button", name="Scanning", exact=True).press("Enter")
+    expect(app.locator("nav summary")).to_have_accessible_name("Scanning, change view")
+    expect(app.get_by_role("heading", name="No matching mail")).to_be_visible()
+
+
 def exercise_sidebar(page: Page, origin: str) -> None:
     """Use the native app inside a same-origin HA sidebar host."""
     page.route(
@@ -1139,7 +1205,7 @@ def exercise_sidebar(page: Page, origin: str) -> None:
     page.goto(origin)
     app = page.frame_locator("iframe")
     card = app.get_by_role("link", name="Example Sender", exact=True)
-    card.click()
+    card.press("Enter")
     detail = app.get_by_role("dialog", name="Example Sender", exact=True)
     expect(detail).to_be_visible()
     expect(page).to_have_url(re.compile(r"/0123abcd_mail/item/[a-f0-9-]+/mail-a$"))
@@ -1151,8 +1217,11 @@ def exercise_sidebar(page: Page, origin: str) -> None:
     page.go_back()
     expect(page).to_have_url(origin)
     expect(detail).not_to_be_visible()
+    menu = app.locator("nav summary")
+    expect(menu).to_have_accessible_name("Inbox, change view")
+    menu.press("Enter")
     settings = app.get_by_role("link", name="Settings", exact=True)
-    settings.click()
+    settings.press("Enter")
     expect(page).to_have_url(origin + "/settings")
     page.reload()
     expect(app.get_by_role("heading", name="Settings", exact=True)).to_be_visible()
@@ -1230,6 +1299,8 @@ def main() -> None:
     sidebar = "/0123abcd_mail"
     # Same-origin host for Home Assistant's app-panel messaging contract.
     host = (
+        "<!doctype html><style>body{margin:0}"
+        "iframe{border:0;width:100%;height:100vh}</style>"
         f'<home-assistant><iframe title="Mail" src="{prefix}/"></iframe>'
         "<h1 hidden></h1></home-assistant>"
         f"<script>const prefix = '{sidebar}'; const ingress = '{prefix}/';"
@@ -1345,10 +1416,17 @@ def main() -> None:
                 visual_review(browser, native, Path(capture))
             with test_context(browser, locale="en-US", timezone_id="UTC") as context:
                 exercise(new_page(context), native, native=True, version=version)
+            with test_context(browser, locale="en-US", timezone_id="UTC") as context:
                 exercise(new_page(context), ingress_url, native=False, version=version)
+            with test_context(browser, locale="en-US", timezone_id="UTC") as context:
+                preview_gallery(
+                    new_page(context), f"http://127.0.0.1:{proxy.server_port}{sidebar}"
+                )
+            with test_context(browser, locale="en-US", timezone_id="UTC") as context:
                 exercise_sidebar(
                     new_page(context), f"http://127.0.0.1:{proxy.server_port}{sidebar}"
                 )
+            with test_context(browser, locale="en-US", timezone_id="UTC") as context:
                 review_from_sidebar(
                     new_page(context), f"http://127.0.0.1:{proxy.server_port}{sidebar}"
                 )
