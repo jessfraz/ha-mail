@@ -8,11 +8,11 @@ dependencies = []
 
 [dependency-groups]
 dev = [
-  "pytest-homeassistant==2026.12.2",
+  "pytest-homeassistant==2026.12.3",
   "aiohasupervisor==0.11.0",
-  "playwright==1.66.0",
-  "ruff==0.17.7",
-  "ty==1.4.0",
+  "playwright==1.66.1",
+  "ruff==0.17.8",
+  "ty==1.5.0",
   "pyyaml==6.0.3",
 ]
 
@@ -36,6 +36,6 @@ package = false
 # Drop only the legacy requirements covered by this compatibility package.
 exclude-dependencies = [
   { package = { name = "aiohasupervisor", version = "0.11.0" }, dependencies = ["orjson"] },
-  { package = { name = "homeassistant", version = "2026.12.2" }, dependencies = ["orjson"] },
+  { package = { name = "homeassistant", version = "2026.12.3" }, dependencies = ["orjson"] },
   { package = { name = "webrtc-models", version = "0.3.0" }, dependencies = ["orjson"] },
 ]
