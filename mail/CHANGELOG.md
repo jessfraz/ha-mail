@@ -1,3 +1,8 @@
+# 0.1.26
+
+- Open scan and mailbox filters when the inbox has room. Keep the typed search
+  and selected filters when it narrows.
+
 # 0.1.25
 
 - Show full-page previews in the inbox and keep thumbnails in the compact

@@ -202,6 +202,17 @@ def exercise_filters(page: Page) -> None:
     expect(clear).to_be_visible()
     expect(page.locator("#filters summary")).to_have_text("Filters (1)")
     expect(search).to_have_value("unsubmitted draft")
+    original_size = page.viewport_size
+    assert original_size
+    search.focus()
+    page.set_viewport_size({"width": 382, "height": 580})
+    expect(scan_filter).to_be_hidden()
+    expect(search).to_be_focused()
+    page.set_viewport_size({"width": 669, "height": 867})
+    expect(scan_filter).to_be_visible()
+    expect(scan_filter).to_have_value("completed")
+    expect(search).to_have_value("unsubmitted draft")
+    page.set_viewport_size(original_size)
     unread = page.get_by_label("Unread only", exact=True)
     with page.expect_request(lambda request: "unread=true" in request.url):
         unread.check()
